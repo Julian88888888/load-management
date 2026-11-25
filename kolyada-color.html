@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Коляда — як робітник фарбує рядок</title>
+<style>
+  :root { --ink:#1c2430; --muted:#5c6775; --line:#d5dbe3; --paper:#f4f6f8; --card:#fff; --yellow:#fff2cc; --teal:#5ad8e6; --green:#39d63a; --red:#ea9999; --ok:#b6d7a8; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--paper); color:var(--ink); font:16px/1.5 "Segoe UI", sans-serif; }
+  main { max-width:920px; margin:0 auto; padding:32px 20px 72px; }
+  h1 { font-size:28px; line-height:1.2; margin:0 0 8px; }
+  h2 { font-size:20px; margin:0 0 8px; }
+  p { margin:0 0 10px; }
+  a { color:#1a4f8b; }
+  .lead, .tag { color:var(--muted); }
+  .step { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:14px 16px; margin:0 0 12px; }
+  ul { margin:8px 0 0; padding-left:18px; }
+  li { margin:0 0 6px; }
+  .look { background:#fff8e8; border-radius:8px; padding:8px 10px; margin-top:8px; }
+  table { width:100%; border-collapse:collapse; font-size:14px; margin-top:8px; }
+  th, td { border:1px solid var(--line); padding:6px 8px; text-align:left; vertical-align:top; }
+  th { background:#e7edf4; }
+  td.a-y { background:var(--yellow); }
+  td.a-t { background:var(--teal); }
+  td.a-g { background:var(--green); }
+  td.h-r { background:var(--red); }
+  td.h-g { background:var(--ok); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Як правильно описати завдання</h1>
+  <p class="lead">Це те, що вже робить Коляда на своїй вкладці живої таблиці, 24.11.2026 близько 13:03. Фарбує він сам. Час таблиця дописує після кольору.</p>
+  <p class="tag"><a href="how-to.html">how-to.html</a> · <a href="test-five-parts.html">test-five-parts.html</a> · <a href="macros.html">macros.html</a></p>
+
+  <article class="step">
+    <h2>Завдання одним абзацом</h2>
+    <p>На вкладці робітника кожна деталь приходить жовтим рядком. Робітник сам обирає, яку почав, і фарбує <strong>тільки колонку A</strong> бірюзовим. Коли зробив — ту саму колонку A фарбує зеленим. Кількість, норма і дата лишаються жовтими. Таблиця сама пише час початку, час кінця і скільки хвилин це зайняло.</p>
+  </article>
+
+  <article class="step">
+    <h2>Що означає колір колонки A</h2>
+    <table>
+      <thead><tr><th>Колір A</th><th>Що це</th><th>Початок (F)</th><th>Кінець (G)</th></tr></thead>
+      <tbody>
+        <tr><td class="a-y">жовтий</td><td>у черзі, ще не брав</td><td>порожньо</td><td>порожньо</td></tr>
+        <tr><td class="a-t">бірюзовий</td><td>сам обрав і почав</td><td>час, коли зафарбував</td><td>порожньо</td></tr>
+        <tr><td class="a-g">зелений</td><td>зробив</td><td>лишається</td><td>час, коли зафарбував зеленим</td></tr>
+      </tbody>
+    </table>
+    <div class="look">Колір стану читається лише з колонки A. Жовтий фон у кількості, нормі й даті — це слід розподілу, його робітник не чіпає.</div>
+  </article>
+
+  <article class="step">
+    <h2>Як це виглядає в Коляди просто зараз</h2>
+    <p>Колонки: A Назва, B Кількість, C Завантаженість (норма, хв), D Дата добавлення, F Початок, G Кінець, H хвилини між початком і кінцем.</p>
+    <table>
+      <thead>
+        <tr><th>Рядок</th><th>Назва</th><th>Норма</th><th>Колір A</th><th>Початок</th><th>Кінець</th><th>H</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>17–27</td><td>старі деталі від 19.11</td><td>різні</td>
+          <td class="a-y">жовтий</td><td>порожньо</td><td>порожньо</td><td></td>
+        </tr>
+        <tr>
+          <td>28</td><td>520IS-15-58-01_Вал проміжної опори (Токарна, Токарна), 9 шт</td><td>304,2</td>
+          <td class="a-t">бірюзовий</td><td>24.11.2026 13:00:28</td><td>порожньо</td><td>порожньо</td>
+        </tr>
+        <tr>
+          <td>29</td><td>131-11-00-02_Ізолятор (Токарна), 36 шт</td><td>0,10</td>
+          <td class="a-g">зелений</td><td>24.11.2026 11:55:28</td><td>24.11.2026 11:56</td><td class="h-r">1, червоний: довше за норму</td>
+        </tr>
+        <tr>
+          <td>30</td><td>TZP-27.01.07.00.01-01_Труба вала (Токарна)</td><td>0,01</td>
+          <td class="a-g">зелений</td><td>24.11.2026 11:52:28</td><td>24.11.2026 11:53</td><td class="h-g">зелений</td>
+        </tr>
+        <tr>
+          <td>31</td><td>B1318.43.201-01_Шестерня (Токарна), 5 шт</td><td>600</td>
+          <td class="a-g">зелений</td><td>24.11.2026 11:51:29</td><td>24.11.2026 11:52</td><td class="h-g">0,98, зелений: швидше за норму</td>
+        </tr>
+        <tr>
+          <td>32</td><td>TZP-39.01.07.00.02_Втулка шліцева (Токарна, Токарна), 1 шт</td><td>170</td>
+          <td class="a-y">жовтий</td><td>порожньо</td><td>порожньо</td><td></td>
+        </tr>
+      </tbody>
+    </table>
+    <ul>
+      <li>Вал унизу жовтих він узяв у роботу о 13:00. Верхні жовті лишилися жовтими: він обирає рядок сам, а не мусить брати найвищий.</li>
+      <li>Зелені рядки лишилися на своїх місцях. У «Результати» самі не переїхали і вгору не піднялися.</li>
+      <li>H червоніє, коли факт більший за норму в C, і зеленіє, коли менший. Порожній H на бірюзовому валі: кінця ще немає, хвилини рахувати ні з чого.</li>
+    </ul>
+  </article>
+
+  <article class="step">
+    <h2>Хто що робить</h2>
+    <ul>
+      <li>Робітник міняє лише колір колонки A: жовтий він не ставить, бірюзовий і зелений ставить сам.</li>
+      <li>Після бірюзового код <code>checkAllSheetsColors</code> пише поточний час у F, якщо клітинка порожня. Після зеленого пише час у G і різницю в хвилинах у H.</li>
+      <li>Зелений рядок випадає із завантаженості: при наступному розподілі хвилини з колонки C зеленого рядка не додаються.</li>
+      <li>Жовтий у цей рахунок входить. Бірюзовий теж входить, бо він не зелений: деталь у роботі, норма ще висить на людині.</li>
+    </ul>
+  </article>
+</main>
+</body>
+</html>

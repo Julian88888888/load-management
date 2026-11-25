@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Управління завантаженням — приклад проходу</title>
+<style>
+  :root { --ink:#1c2430; --muted:#5c6775; --line:#d5dbe3; --paper:#f4f6f8; --card:#fff; --yellow:#fff2cc; --teal:#b7ebe8; --green:#b6d7a8; --pink:#fadbd8; --gray:#e0e0e0; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--paper); color:var(--ink); font:16px/1.5 "Segoe UI", sans-serif; }
+  main { max-width:980px; margin:0 auto; padding:32px 20px 72px; }
+  h1 { font-size:28px; line-height:1.2; margin:0 0 8px; }
+  h2 { font-size:20px; margin:36px 0 12px; }
+  h3 { font-size:16px; margin:0 0 8px; }
+  p { margin:0 0 12px; }
+  a { color:#1a4f8b; }
+  code { font-family:Consolas, monospace; font-size:13px; }
+  .lead, .tag { color:var(--muted); }
+  .lead { max-width:74ch; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:14px; margin:0 0 12px; }
+  table { width:100%; border-collapse:collapse; background:var(--card); font-size:14px; margin:0 0 12px; }
+  th, td { border:1px solid var(--line); padding:7px 8px; text-align:left; vertical-align:top; }
+  th { background:#e7edf4; }
+  .sheet th { background:#d9e6f7; }
+  .y { background:var(--yellow); }
+  .t { background:var(--teal); }
+  .g { background:var(--green); }
+  .p { background:var(--pink); }
+  .s { background:var(--gray); }
+  ol { margin:8px 0 0; padding-left:20px; }
+  li { margin:0 0 8px; }
+  .step { display:grid; grid-template-columns:42px 1fr; gap:10px; align-items:start; background:var(--card); border:1px solid var(--line); border-radius:12px; padding:12px 14px; margin:0 0 10px; }
+  .n { width:42px; height:42px; border-radius:21px; background:#1c2430; color:#fff; display:flex; align-items:center; justify-content:center; font-weight:600; }
+  .row3 { display:grid; grid-template-columns:1fr 1fr 1fr; gap:10px; }
+  @media (max-width:800px) { .row3 { grid-template-columns:1fr; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>Одна деталь проходить таблицю</h1>
+  <p class="lead">Нижче один прохід функції <code>distributeTasks</code> на маленьких цифрах, порахованих за правилами <code>load-manager.gs</code>. Спеціалізації і вже набрані хвилини тут скорочені, щоб було видно арифметику. Далі окремо стоїть живий рядок з аркуша Койстрика: там уже реальні час і факт.</p>
+  <p class="tag">Поруч: <a href="how-to.html">how-to.html</a> — що натискати в таблиці, <a href="macros.html">macros.html</a> — усі функції, <a href="logic.html">logic.html</a> — черга, якої в коді ще немає, <code>load-manager.gs</code> — сам скрипт.</p>
+
+  <h2>Що лежить на столі до натискання</h2>
+  <div class="row3">
+    <article class="card">
+      <h3>Довідник деталей</h3>
+      <p>Читаються лише A, B, C. «Виконавець» скрипт не бачить. Порядок рядків і є маршрут.</p>
+    </article>
+    <article class="card">
+      <h3>Рівень</h3>
+      <p>Ім’я в A має збігатися з назвою аркуша. Спеціалізації в B через кому, порівняння малими літерами.</p>
+    </article>
+    <article class="card">
+      <h3>Завдання</h3>
+      <p>Дані з рядка 4. Беруться назва і кількість. Сірий рядок цього разу не чіпається.</p>
+    </article>
+  </div>
+
+  <h3>Довідник</h3>
+  <table class="sheet">
+    <thead><tr><th>A деталь</th><th>B операція</th><th>C норма, хв</th></tr></thead>
+    <tbody>
+      <tr><td>Втулка</td><td>Пило-відрізна</td><td>0,8</td></tr>
+      <tr><td>Втулка</td><td>Зачищення</td><td>0,6</td></tr>
+      <tr><td>Втулка</td><td>Токарна</td><td>10</td></tr>
+    </tbody>
+  </table>
+
+  <h3>Рівень і вже набрані хвилини</h3>
+  <table class="sheet">
+    <thead><tr><th>Ім’я = аркуш</th><th>Спеціалізації</th><th>Вже висить, хв</th></tr></thead>
+    <tbody>
+      <tr><td>Різальник</td><td>пило-відрізна, відрізна, зачищення</td><td>40</td></tr>
+      <tr><td>Койстрик</td><td>токарна</td><td>120</td></tr>
+      <tr><td>Валя</td><td>токарна</td><td>500</td></tr>
+    </tbody>
+  </table>
+  <p class="tag">«Вже висить» — сума стовпця C на аркуші робітника з рядка 3. Рядок, у якого стовпець A зелений, у суму не входить.</p>
+
+  <h3>Завдання, рядок 4</h3>
+  <table class="sheet">
+    <thead><tr><th>A деталь</th><th>B кількість</th><th>D після розподілу</th></tr></thead>
+    <tbody>
+      <tr><td>Втулка (X)</td><td>18</td><td>ще порожньо</td></tr>
+    </tbody>
+  </table>
+  <p><code>cleanDetailName</code> зрізає дужки: <code>Втулка (X)</code> стає <code>Втулка</code> і знаходить три операції довідника.</p>
+
+  <h2>Три операції по черзі</h2>
+
+  <div class="step">
+    <div class="n">1</div>
+    <div>
+      <h3>Пило-відрізна</h3>
+      <p>Уміє тільки Різальник. Різання не множиться на кількість, бо в назві є «відріз».</p>
+      <p>Хвилини рядка: <strong>0,8</strong>. У Різальника стає 40 + 0,8 = 40,8. Він тепер «попередній робітник» цієї деталі.</p>
+    </div>
+  </div>
+  <div class="step">
+    <div class="n">2</div>
+    <div>
+      <h3>Зачищення</h3>
+      <p>Різальник уміє зачищення, і в маршруті є відрізка, тож йому її можна віддати. Попередній робітник уміє наступний крок, тому скрипт не шукає іншого.</p>
+      <p>Хвилини: <strong>0,6</strong>, теж без множення на 18, бо в назві є «зачищ». Разом у нього на цю деталь 0,8 + 0,6 = <strong>1,4</strong>.</p>
+    </div>
+  </div>
+  <div class="step">
+    <div class="n">3</div>
+    <div>
+      <h3>Токарна</h3>
+      <p>Різальник токарну не вміє. Лишаються Койстрик (120 хв) і Валя (500 хв). Береться менш завантажений: <strong>Койстрик</strong>.</p>
+      <p>Це вже не різка і не зачищення, тому норма множиться на кількість: 10 × 18 = <strong>180</strong> хв. У Койстрика стає 120 + 180 = 300.</p>
+    </div>
+  </div>
+
+  <h2>Що з’являється після успіху</h2>
+  <p>Усі три операції знайшли людину, тож рядок завдання сіріє і більше не розподіляється. У стовпець D пишеться ланцюжок у порядку першої появи.</p>
+  <table class="sheet">
+    <thead><tr><th>Аркуш Завдання</th><th>A</th><th>B</th><th>D</th><th>Колір A:E</th></tr></thead>
+    <tbody>
+      <tr class="s"><td>рядок 4</td><td>Втулка (X)</td><td>18</td><td>Різальник, Койстрик</td><td>#e0e0e0</td></tr>
+    </tbody>
+  </table>
+  <p>На аркуші робітника новий рядок дописується вниз, не вгору. Жовтий <code>#fff2cc</code> ставиться на A:D. Час початку скрипт у цей момент не пише.</p>
+  <table class="sheet">
+    <thead><tr><th>Аркуш</th><th>A назва</th><th>B к-сть</th><th>C хвилини</th><th>D додано</th></tr></thead>
+    <tbody>
+      <tr class="y"><td>Різальник</td><td>Втулка (Пило-відрізна, Зачищення)</td><td>18</td><td>1,4</td><td>дата запуску</td></tr>
+      <tr class="y"><td>Койстрик</td><td>Втулка (Токарна)</td><td>18</td><td>180</td><td>дата запуску</td></tr>
+    </tbody>
+  </table>
+  <p class="tag">Дві перші операції злиплися в один рядок, бо дісталися одному робітнику підряд. Токарна пішла окремим рядком, бо робітник змінився.</p>
+
+  <h2>Якщо токарну нікому віддати</h2>
+  <p>Прибрати Койстрика і Валю зі списку тих, хто вміє «токарна». Тоді третя операція без виконавця. Рядки на аркуші Різальника <strong>не з’являться взагалі</strong>: скрипт дописує робітникам тільки коли розклався весь маршрут. На «Завдання» лишається рожевий рядок.</p>
+  <table class="sheet">
+    <thead><tr><th>A</th><th>B</th><th>D</th><th>Колір</th></tr></thead>
+    <tbody>
+      <tr class="p"><td>Втулка (X)</td><td>18</td><td>Різальник [Нерозподілено: Токарна]</td><td>#FADBD8</td></tr>
+    </tbody>
+  </table>
+  <p>Якщо деталі немає в довіднику, у D буде <code>[Немає в довіднику]</code>, колір той самий рожевий.</p>
+
+  <h2>Жовтий, бірюзовий, зелений на аркуші робітника</h2>
+  <p>Це вже інша функція, <code>checkAllSheetsColors</code>. У меню її немає. Вона дивиться колір стовпця A з рядка 3 і заповнює порожні F, G, H. Жовтий <code>#fff2cc</code> вона не вважає ні початком, ні кінцем.</p>
+  <table class="sheet">
+    <thead><tr><th>Колір A</th><th>Що вважає код</th><th>Куди пише</th></tr></thead>
+    <tbody>
+      <tr class="y"><td>Жовтий, щойно виданий</td><td>не blue і не green</td><td>нічого</td></tr>
+      <tr class="t"><td>Бірюзовий або синій, тон 166–260</td><td>blue, «узяли»</td><td>F «Початок», якщо порожньо: дата і час</td></tr>
+      <tr class="g"><td>Зелений, тон 70–165</td><td>green, «закрили»</td><td>G «Кінець», якщо порожньо. Потім H «Факт» = хвилини між F і G</td></tr>
+    </tbody>
+  </table>
+
+  <h2>Живий рахунок з аркуша Койстрика</h2>
+  <p>Ці два рядки були на екрані 24.11.2026. Формула <code>calculateDecimalMinutes</code> ділить секунди між початком і кінцем на 60 і округлює до сотих. Саме тому в таблиці стоять 1 і 6,02.</p>
+  <table class="sheet">
+    <thead><tr><th>A</th><th>F початок</th><th>G кінець</th><th>Різниця</th><th>H факт</th></tr></thead>
+    <tbody>
+      <tr class="g"><td>518D-18-06-01_Ніпель (Токарна)</td><td>19.11.2026 11:21:28</td><td>19.11.2026 11:22:28</td><td>60 секунд</td><td>1</td></tr>
+      <tr class="g"><td>271.01-18H-04-02_Наконечник (Токарна)</td><td>19.11.2026 11:22:28</td><td>19.11.2026 11:28:29</td><td>6 хв 1 с = 6,0166…</td><td>6,02</td></tr>
+    </tbody>
+  </table>
+  <p>Після зеленого стовпець C цього рядка випадає із суми завантаження. Наступного разу Койстрик виглядає вільнішим на ці хвилини, і нова токарна робота охочіше піде йому, а не Валі.</p>
+  <p>Умовне форматування, пункт меню «Застосувати форматування», дивиться вже готовий факт: якщо H більше за C, клітинка H червона, якщо менше — зелена. Для Ніпеля факт 1 при завантаженості 154,8 був би зеленим. Для навчальної Втулки факт порівнювався б із 180.</p>
+
+  <h2>Що цей прохід не робить</h2>
+  <div class="card">
+    <p>Токарна Втулки стає жовтою одразу, ще поки різка не зелена. Новий рядок сідає вниз аркуша, а не піднімається до взяття в роботу. Наступна операція не чекає зеленого попереднього кроку. Це якраз різниця з <a href="logic.html">logic.html</a>.</p>
+  </div>
+</main>
+</body>
+</html>
