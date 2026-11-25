@@ -836,7 +836,7 @@ function applyStatusChoice_(e) {
     nameCell.setBackground("#00ffff");
     if (!startCell.getValue()) startCell.setValue(dateTime);
     range.setBackground("#00ffff");
-    range.setFontSize(20);
+    range.setFontSize(10);
     range.setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(["Зробив"], true).setAllowInvalid(true).build());
   } else {
     if (!startCell.getValue()) {
@@ -846,7 +846,7 @@ function applyStatusChoice_(e) {
       return;
       }
       range.setBackground("#00ff00");
-      range.setFontSize(20);
+      range.setFontSize(10);
       range.setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(["Зробив"], true).setAllowInvalid(false).build());
     nameCell.setBackground("#00ff00");
     if (!endCell.getValue()) endCell.setValue(dateTime);
@@ -1040,7 +1040,7 @@ ss.getSheets().forEach(function(sheet) {
 
   var height = Math.max(last, 1000) - 2;
   var cells = sheet.getRange(3, 5, height, 1);
-  cells.setFontSize(20);
+  cells.setFontSize(10);
   cells.setFontColor("#000000");
   cells.setVerticalAlignment("middle");
   if (last < 3) {

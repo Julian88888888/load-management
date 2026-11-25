@@ -22,7 +22,7 @@ function restoreTookThenDone() {
 
     var height = Math.max(last, 1000) - 2;
     var cells = sheet.getRange(3, 5, height, 1);
-    cells.setFontSize(20);
+    cells.setFontSize(10);
     cells.setFontColor("#000000");
     cells.setVerticalAlignment("middle");
     if (last < 3) {
