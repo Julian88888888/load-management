@@ -1,13 +1,29 @@
 /**
- * Допоміжна функція: видаляє дужки {...}, (...), [...] та їх вміст
+ * Забирає з назви дужки і все, що всередині, разом із вкладеними.
+ * «Болт (Токарна з ЧПК (П2), Свердлувальна)» стає «Болт».
  */
 function cleanDetailName(name) {
   if (!name) return "";
-  return String(name)
-    .replace(/[\{\(\[].*?[\}\)\]]/g, "")
+  return stripBracketGroups_(String(name))
     .replace(/[\u200B-\u200D\uFEFF\u00A0]/g, " ")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+function stripBracketGroups_(text) {
+  var out = "";
+  var depth = 0;
+  for (var i = 0; i < text.length; i++) {
+    var ch = text.charAt(i);
+    if (ch === "(" || ch === "[" || ch === "{") {
+      depth++;
+    } else if (ch === ")" || ch === "]" || ch === "}") {
+      if (depth > 0) depth--;
+    } else if (depth === 0) {
+      out += ch;
+    }
+  }
+  return out;
 }
 
 var WORKER_SHEETS_IGNORE = ["таблиця", "приход", "чистік", "задачі", "калькулятор розрахунку", "рівень", "довідник деталей", "завдання"];
@@ -62,8 +78,77 @@ function onOpen() {
     .addItem('Розподілити завдання', 'distributeTasks')
     .addItem('Пошук по всіх аркушах', 'searchAcrossSheets')
     .addItem('Застосувати форматування', 'applyConditionalFormattingToAllSheets')
+    .addItem('Вирівняти аркуші виконавців', 'alignWorkerSheets')
     .addItem('Поставити вибір «Обрати / Зробив»', 'applyStatusDropdowns')
+    .addSeparator()
+    .addItem('Оновити аркуш «Меню»', 'buildNavigationSheet')
     .addToUi();
+}
+
+function buildNavigationSheet() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var logicOrder = ["завдання", "довідник деталей", "рівень"];
+  var skipAsWorker = ["меню", "таблиця", "приход", "чистік", "задачі", "калькулятор розрахунку", "рівень", "довідник деталей", "завдання"];
+  var logic = [];
+  var workers = [];
+  var other = [];
+
+  ss.getSheets().forEach(function(sheet) {
+    var name = sheet.getName();
+    var key = name.toLowerCase().trim();
+    if (key === "меню") return;
+    var item = { name: name, gid: sheet.getSheetId() };
+    var header = String(sheet.getRange("A1").getValue() || "").trim().toLowerCase();
+    if (logicOrder.indexOf(key) !== -1) logic.push(item);
+    else if (key.indexOf("результати") !== 0 && skipAsWorker.indexOf(key) === -1 && header === "назва") workers.push(item);
+    else other.push(item);
+  });
+  logic.sort(function(a, b) {
+    return logicOrder.indexOf(a.name.toLowerCase()) - logicOrder.indexOf(b.name.toLowerCase());
+  });
+
+  var sheet = ss.getSheetByName("Меню");
+  if (!sheet) sheet = ss.insertSheet("Меню");
+  ss.setActiveSheet(sheet);
+  ss.moveActiveSheet(1);
+  sheet.clear();
+  sheet.getRange("A:A").setNumberFormat("General");
+  sheet.setColumnWidth(1, 320);
+
+  var base = ss.getUrl().split("#")[0];
+  var linkStyle = SpreadsheetApp.newTextStyle().setFontSize(14).setForegroundColor("#1a4f8b").build();
+  var row = 1;
+  function writeTitle(text, size, background) {
+    var cell = sheet.getRange(row, 1);
+    cell.setValue(text);
+    cell.setFontSize(size).setFontWeight("bold").setFontColor("#1c2430");
+    if (background) cell.setBackground(background);
+    row++;
+  }
+  function writeLinks(items) {
+    items.forEach(function(item) {
+      var rich = SpreadsheetApp.newRichTextValue()
+        .setText(item.name)
+        .setLinkUrl(base + "#gid=" + item.gid)
+        .setTextStyle(0, item.name.length, linkStyle)
+        .build();
+      sheet.getRange(row, 1).setRichTextValue(rich);
+      row++;
+    });
+  }
+
+  writeTitle("Меню", 22, null);
+  sheet.getRange(1, 1).setFontColor("#1a4f8b");
+  row++;
+  writeTitle("Логіка", 16, "#e7edf4");
+  writeLinks(logic);
+  row++;
+  writeTitle("Виконавці", 16, "#fff2cc");
+  writeLinks(workers);
+  row++;
+  writeTitle("Інші", 16, "#e7edf4");
+  writeLinks(other);
+  ss.toast("Аркуш «Меню» зібрано. Посилання відкривають аркуші.", "Меню", 6);
 }
 
 /**
@@ -145,7 +230,10 @@ if (lastTaskRow < 4) return;
 const height = lastTaskRow - 3;
 const taskDataRaw = taskSheet.getRange(4, 1, height, 2).getValues();
 const taskBgColors = taskSheet.getRange(4, 1, height, 1).getBackgrounds();
-const timestamp = Utilities.formatDate(new Date(), ss.getSpreadsheetTimeZone(), "dd.MM.yyyy HH:mm");
+const now = new Date();
+const timeZone = ss.getSpreadsheetTimeZone();
+const timestamp = Utilities.formatDate(now, timeZone, "dd.MM.yyyy HH:mm");
+const docTime = Utilities.formatDate(now, timeZone, "dd.MM.yyyy HH:mm:ss");
 
 const plans = [];
 const missingParts = [];
@@ -176,6 +264,7 @@ taskDataRaw.forEach(function(row, index) {
 
   const plan = assignDetail_(detailName, quantity, operations, workerState, loaded.locksmithSpecs, timestamp);
   plan.row = rowNum;
+  plan.time = docTime;
   missingParts.push.apply(missingParts, plan.missingParts);
   plans.push(plan);
 });
@@ -211,11 +300,301 @@ blockedSheets.forEach(function(name) {
   if (missingSheets.indexOf(name) === -1) missingSheets.push(name);
 });
 
+var docUrl = "";
+var docError = "";
+if (!writeError) {
+  try {
+    docUrl = appendAssignedPartsToDoc_(plans) || "";
+  } catch (err) {
+    docError = err && err.message ? err.message : String(err);
+  }
+}
+
 let message = "Обробка завершена!\n• Розподілено позицій: " + assignedCount;
 if (missingSheets.length) message += "\n\n⚠️ Не знайдено аркуші для робітників:\n• " + missingSheets.join("\n• ");
 if (missingParts.length) message += "\n\nНе вдалося розподілити повністю:\n• " + uniqueTexts_(missingParts).join("\n• ");
 if (writeError) message += "\n\nЗапис на аркуші перервано. Ці рядки лишились рожевими.\nПеред повтором перевірте, чи не з'явились жовті рядки.\n" + writeError;
-SpreadsheetApp.getUi().alert(message);
+if (docError) message += "\n\nWord-файл не записано: " + docError;
+showDistributeResult_(message, docUrl);
+}
+
+function showDistributeResult_(message, docUrl) {
+  var html = '<div style="font-family:Arial,sans-serif;font-size:14px;color:#000;line-height:1.45;">';
+  html += '<div style="white-space:pre-wrap;">' + escapeHtml_(message) + '</div>';
+  if (docUrl) {
+    html += '<p style="margin:16px 0 0;">Word:<br><a href="' + escapeHtml_(docUrl) + '" target="_blank" rel="noopener" style="color:#1155cc;">' + escapeHtml_(docUrl) + '</a></p>';
+  }
+  html += '<p style="margin:16px 0 0;"><button onclick="google.script.host.close()" style="padding:6px 16px;">OK</button></p>';
+  html += '</div>';
+  SpreadsheetApp.getUi().showModalDialog(
+    HtmlService.createHtmlOutput(html).setWidth(480).setHeight(320),
+    "Розподіл завдань"
+  );
+}
+
+function escapeHtml_(value) {
+  return String(value)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+var CARD_LABELS_ = [
+  "Номенклатура",
+  "Назва",
+  "Сортамент",
+  "Довжина різу",
+  "Кількість, шт",
+  "Довжина прутка, кількість",
+  "Проєкт",
+  "Дата"
+];
+
+function appendAssignedPartsToDoc_(plans) {
+  var ready = plans.filter(function(plan) {
+    return plan.ok && plan.detailName && plan.steps && plan.steps.length;
+  });
+  if (!ready.length) return "";
+
+  var cards = loadTaskCards_();
+  ready.forEach(function(plan) {
+    cards.push({
+      name: String(plan.detailName),
+      qty: plan.quantity === 0 || plan.quantity ? String(plan.quantity) : "",
+      date: plan.time ? String(plan.time) : "",
+      steps: (plan.steps || []).map(function(step) {
+        return { spec: step.spec ? String(step.spec) : "", worker: step.worker ? String(step.worker) : "" };
+      })
+    });
+  });
+  saveTaskCards_(cards);
+  return saveTasksDocx_(buildTasksDocx_(cards));
+}
+
+function loadTaskCards_() {
+  var props = PropertiesService.getScriptProperties();
+  var count = Number(props.getProperty("TASKS_CARDS_PARTS") || "0");
+  if (!count) return [];
+  var json = "";
+  for (var i = 0; i < count; i++) json += props.getProperty("TASKS_CARDS_PART_" + i) || "";
+  var cards = JSON.parse(json);
+  return cards && cards.length ? cards : [];
+}
+
+function saveTaskCards_(cards) {
+  var props = PropertiesService.getScriptProperties();
+  var json = JSON.stringify(cards);
+  var size = 8000;
+  var parts = [];
+  for (var i = 0; i < json.length; i += size) parts.push(json.substring(i, i + size));
+  var oldCount = Number(props.getProperty("TASKS_CARDS_PARTS") || "0");
+  parts.forEach(function(part, index) {
+    props.setProperty("TASKS_CARDS_PART_" + index, part);
+  });
+  props.setProperty("TASKS_CARDS_PARTS", String(parts.length));
+  for (var j = parts.length; j < oldCount; j++) props.deleteProperty("TASKS_CARDS_PART_" + j);
+}
+
+function saveTasksDocx_(blob) {
+  var props = PropertiesService.getScriptProperties();
+  var id = props.getProperty("TASKS_DOCX_ID");
+  var folder = tasksDocxFolder_();
+  if (id) {
+    try {
+      var old = DriveApp.getFileById(id);
+      if (!old.isTrashed()) old.setTrashed(true);
+    } catch (err) {
+      props.deleteProperty("TASKS_DOCX_ID");
+    }
+  }
+  var file = folder.createFile(blob);
+  props.setProperty("TASKS_DOCX_ID", file.getId());
+  return file.getUrl();
+}
+
+function tasksDocxFolder_() {
+  var parents = DriveApp.getFileById(SpreadsheetApp.getActive().getId()).getParents();
+  return parents.hasNext() ? parents.next() : DriveApp.getRootFolder();
+}
+
+function buildTasksDocx_(cards) {
+  var pages = [];
+  for (var i = 0; i < cards.length; i += 4) {
+    var group = cards.slice(i, i + 4);
+    while (group.length < 4) group.push(null);
+    pages.push(group);
+  }
+  var body = pages.map(function(group, index) {
+    return docxPage_(group, index > 0);
+  }).join("");
+  var documentXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
+    '<w:body>' + body + docxSectPr_() + '</w:body></w:document>';
+  var blobs = [
+    Utilities.newBlob(docxContentTypes_(), 'application/xml', '[Content_Types].xml'),
+    Utilities.newBlob(docxRootRels_(), 'application/xml', '_rels/.rels'),
+    Utilities.newBlob(documentXml, 'application/xml', 'word/document.xml'),
+    Utilities.newBlob(docxDocumentRels_(), 'application/xml', 'word/_rels/document.xml.rels'),
+    Utilities.newBlob(docxStyles_(), 'application/xml', 'word/styles.xml')
+  ];
+  return Utilities.zip(blobs, 'Завдання — деталі.docx').setContentType(
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+  );
+}
+
+function docxPage_(group, pageBreakBefore) {
+  var fields = docxQuad_(
+    ['8275', '8100'],
+    ['5200', '5200'],
+    [docxFieldCell_(group[0], '8275', '2396', '5580'), docxFieldCell_(group[1], '8100', '2323', '5415')],
+    [docxFieldCell_(group[2], '8275', '2396', '5580'), docxFieldCell_(group[3], '8100', '2323', '5415')]
+  );
+  var ops = docxQuad_(
+    ['8130', '8130'],
+    ['5200', '5200'],
+    [docxOpsCell_(group[0], '8130'), docxOpsCell_(group[1], '8130')],
+    [docxOpsCell_(group[2], '8130'), docxOpsCell_(group[3], '8130')]
+  );
+  var breakP = '<w:p><w:r><w:br w:type="page"/></w:r></w:p>';
+  return (pageBreakBefore ? breakP : '') + fields + breakP + ops;
+}
+
+function docxQuad_(cols, heights, top, bottom) {
+  var width = String(Number(cols[0]) + Number(cols[1]));
+  return '<w:tbl>' + docxTableProps_(width, '8') +
+    '<w:tblGrid><w:gridCol w:w="' + cols[0] + '"/><w:gridCol w:w="' + cols[1] + '"/></w:tblGrid>' +
+    '<w:tr>' + docxRowProps_(heights[0]) + top[0] + top[1] + '</w:tr>' +
+    '<w:tr>' + docxRowProps_(heights[1]) + bottom[0] + bottom[1] + '</w:tr></w:tbl>';
+}
+
+function docxFieldCell_(card, cellW, labelW, valueW) {
+  var values = cardValues_(card);
+  var rows = CARD_LABELS_.map(function(label, index) {
+    var labelCell = label === 'Довжина прутка, кількість'
+      ? docxLinesCell_(['Довжина прутка,', 'кількість'], labelW, true, false)
+      : docxTextCell_(label, labelW, true, false);
+    return '<w:tr>' + docxRowProps_('580') + labelCell + docxTextCell_(values[index], valueW, false, false) + '</w:tr>';
+  }).join('');
+  var innerW = String(Number(labelW) + Number(valueW));
+  return docxHostCell_(cellW, '<w:tbl>' + docxTableProps_(innerW, '8') +
+    '<w:tblGrid><w:gridCol w:w="' + labelW + '"/><w:gridCol w:w="' + valueW + '"/></w:tblGrid>' +
+    rows + '</w:tbl>');
+}
+
+function docxOpsCell_(card, cellW) {
+  var steps = card && card.steps ? card.steps : [];
+  var qty = card && card.qty ? card.qty : '';
+  var widths = ['1994', '2156', '1034', '2720'];
+  var header = ['Операція', 'Виконавець', 'Кільк.', 'ОТК'].map(function(label, index) {
+    return docxTextCell_(label, widths[index], true, true);
+  }).join('');
+  var body = '';
+  var count = Math.max(10, steps.length);
+  for (var i = 0; i < count; i++) {
+    var step = steps[i];
+    body += '<w:tr>' + docxRowProps_('420') +
+      docxTextCell_(step ? step.spec : '', widths[0], false, false) +
+      docxTextCell_(step ? step.worker : '', widths[1], false, false) +
+      docxTextCell_(step ? qty : '', widths[2], false, true) +
+      docxTextCell_('', widths[3], false, false) + '</w:tr>';
+  }
+  return docxHostCell_(cellW, '<w:tbl>' + docxTableProps_('7904', '8') +
+    '<w:tblGrid><w:gridCol w:w="1994"/><w:gridCol w:w="2156"/><w:gridCol w:w="1034"/><w:gridCol w:w="2720"/></w:tblGrid>' +
+    '<w:tr>' + docxRowProps_('340') + header + '</w:tr>' + body + '</w:tbl>');
+}
+
+function docxHostCell_(width, inner) {
+  return '<w:tc><w:tcPr><w:tcW w:w="' + width + '" w:type="dxa"/><w:vAlign w:val="top"/></w:tcPr>' +
+    inner + '<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="20" w:lineRule="exact"/></w:pPr></w:p></w:tc>';
+}
+
+function cardValues_(card) {
+  if (!card) return ['', '', '', '', '', '', '', ''];
+  return ['', card.name || '', '', '', card.qty || '', '', '', card.date || ''];
+}
+
+function docxTextCell_(text, width, bold, center) {
+  return docxLinesCell_([text], width, bold, center);
+}
+
+function docxLinesCell_(lines, width, bold, center) {
+  var paras = lines.map(function(line) {
+    return '<w:p><w:pPr>' + (center ? '<w:jc w:val="center"/>' : '') +
+      '<w:spacing w:before="0" w:after="0"/></w:pPr>' +
+      '<w:r><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:cs="Times New Roman"/>' +
+      '<w:sz w:val="28"/><w:szCs w:val="28"/><w:color w:val="000000"/>' +
+      (bold ? '<w:b/><w:bCs/>' : '') +
+      '</w:rPr><w:t xml:space="preserve">' + xmlEscape_(line) + '</w:t></w:r></w:p>';
+  }).join('');
+  return '<w:tc><w:tcPr><w:tcW w:w="' + width + '" w:type="dxa"/><w:vAlign w:val="center"/></w:tcPr>' + paras + '</w:tc>';
+}
+
+function docxRowProps_(height) {
+  return '<w:trPr><w:trHeight w:val="' + height + '" w:hRule="exact"/><w:cantSplit/></w:trPr>';
+}
+
+function docxTableProps_(width, border) {
+  var edge = '<w:top w:val="single" w:sz="' + border + '" w:space="0" w:color="000000"/>' +
+    '<w:left w:val="single" w:sz="' + border + '" w:space="0" w:color="000000"/>' +
+    '<w:bottom w:val="single" w:sz="' + border + '" w:space="0" w:color="000000"/>' +
+    '<w:right w:val="single" w:sz="' + border + '" w:space="0" w:color="000000"/>' +
+    '<w:insideH w:val="single" w:sz="' + border + '" w:space="0" w:color="000000"/>' +
+    '<w:insideV w:val="single" w:sz="' + border + '" w:space="0" w:color="000000"/>';
+  return '<w:tblPr><w:tblW w:w="' + width + '" w:type="dxa"/><w:tblLayout w:type="fixed"/>' +
+    '<w:tblBorders>' + edge + '</w:tblBorders>' +
+    '<w:tblCellMar><w:top w:w="40" w:type="dxa"/><w:left w:w="60" w:type="dxa"/>' +
+    '<w:bottom w:w="40" w:type="dxa"/><w:right w:w="60" w:type="dxa"/></w:tblCellMar></w:tblPr>';
+}
+
+function docxSectPr_() {
+  return '<w:sectPr><w:pgSz w:w="16838" w:h="11906" w:orient="landscape"/>' +
+    '<w:pgMar w:top="284" w:right="284" w:bottom="284" w:left="284" w:header="709" w:footer="709" w:gutter="0"/>' +
+    '</w:sectPr>';
+}
+
+function docxContentTypes_() {
+  return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+    '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+    '<Default Extension="xml" ContentType="application/xml"/>' +
+    '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>' +
+    '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>' +
+    '</Types>';
+}
+
+function docxRootRels_() {
+  return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+    '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>' +
+    '</Relationships>';
+}
+
+function docxDocumentRels_() {
+  return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+    '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>' +
+    '</Relationships>';
+}
+
+function docxStyles_() {
+  return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
+    '<w:docDefaults><w:rPrDefault><w:rPr>' +
+    '<w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:cs="Times New Roman"/>' +
+    '<w:color w:val="000000"/><w:sz w:val="28"/><w:szCs w:val="28"/>' +
+    '</w:rPr></w:rPrDefault><w:pPrDefault><w:pPr>' +
+    '<w:spacing w:before="0" w:after="0"/></w:pPr></w:pPrDefault></w:docDefaults>' +
+    '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>' +
+    '</w:styles>';
+}
+
+function xmlEscape_(value) {
+  return String(value == null ? '' : value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
 }
 
 function loadWorkers_(levelSheet) {
@@ -318,6 +697,7 @@ const assignedExecutors = [];
 const unassignedSpecs = [];
 const missingParts = [];
 const assignedSpecsForDetail = {};
+const steps = [];
 let previousWorker = null;
 
 operations.forEach(function(op, i) {
@@ -355,6 +735,7 @@ operations.forEach(function(op, i) {
 
   previousWorker = chosenWorker;
   assignedSpecsForDetail[specClean] = chosenWorker;
+  steps.push({ spec: op.spec, worker: chosenWorker });
   if (!workerGroupedOps[chosenWorker]) {
     workerGroupedOps[chosenWorker] = { detailName: detailName, specs: [], totalMinutes: 0 };
   }
@@ -390,6 +771,9 @@ Object.keys(workerGroupedOps).forEach(function(workerName) {
 
 return {
   ok: true,
+  detailName: detailName,
+  quantity: quantity,
+  steps: steps,
   dValue: assignedExecutors.join(", "),
   missingParts: missingParts,
   workerNames: assignedExecutors.slice(),
@@ -570,6 +954,63 @@ if (!ranges.length) return false;
 return ranges.every(function(range) {
   return range.getColumn() === 8 && range.getLastColumn() === 8;
 });
+}
+
+var WORKER_HEADERS_ = ["назва", "кількість", "завантаженість", "дата додавання", "дія", "початок", "кінець", "факт"];
+
+function alignWorkerSheets() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var aligned = [];
+  var skipped = [];
+
+  ss.getSheets().forEach(function(sheet) {
+    if (!isWorkerTaskSheet_(sheet)) return;
+    var headers = sheet.getRange(1, 1, 1, 8).getValues()[0].map(function(value) {
+      return String(value || "").trim().toLowerCase();
+    });
+    var matches = WORKER_HEADERS_.every(function(name, index) {
+      var header = headers[index];
+      if (index === 3) return header === "дата додавання" || header === "дата добавлення";
+      return header === name;
+    });
+    if (!matches) {
+      skipped.push(sheet.getName());
+      Logger.log("skip " + sheet.getName() + " | " + headers.join(" | "));
+      return;
+    }
+
+    var lastRow = Math.max(sheet.getLastRow(), 100);
+    var factRange = sheet.getRange("H3:H" + lastRow);
+    var redRule = SpreadsheetApp.newConditionalFormatRule()
+      .whenFormulaSatisfied('=AND($H3<>""; $H3>$C3)')
+      .setBackground(COLOR_FACT_OVER)
+      .setRanges([factRange])
+      .build();
+    var greenRule = SpreadsheetApp.newConditionalFormatRule()
+      .whenFormulaSatisfied('=AND($H3<>""; $H3<$C3)')
+      .setBackground(COLOR_FACT_UNDER)
+      .setRanges([factRange])
+      .build();
+    var rules = sheet.getConditionalFormatRules().filter(function(rule) {
+      return !isSingleColumnRule_(rule, 7) && !isColumnHRule_(rule);
+    });
+    rules.push(redRule);
+    rules.push(greenRule);
+    sheet.setConditionalFormatRules(rules);
+    aligned.push(sheet.getName());
+  });
+
+  var text = "Вирівняно аркушів: " + aligned.length + ".";
+  if (skipped.length) text += " Пропущено, бо шапка інша: " + skipped.join(", ") + ".";
+  ss.toast(text, "Виконавці", 10);
+}
+
+function isSingleColumnRule_(rule, column) {
+  var ranges = rule.getRanges();
+  if (!ranges.length) return false;
+  return ranges.every(function(range) {
+    return range.getColumn() === column && range.getLastColumn() === column;
+  });
 }
 
 
