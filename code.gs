@@ -95,6 +95,14 @@ function ensureUrgentHeader_() {
   if (!String(sheet.getRange(3, 6).getValue() || "").trim()) {
     sheet.getRange(3, 6).setValue("Терміново").setFontWeight("bold").setFontColor("#000000");
   }
+  ensureTimeHeader_(sheet);
+}
+
+function ensureTimeHeader_(sheet) {
+  if (!sheet) return;
+  if (!String(sheet.getRange(3, 7).getValue() || "").trim()) {
+    sheet.getRange(3, 7).setValue("Час").setFontWeight("bold").setFontColor("#000000");
+  }
 }
 
 function buildNavigationSheet() {
@@ -241,12 +249,16 @@ const lastTaskRow = taskSheet.getLastRow();
 if (lastTaskRow < 4) return;
 
 const height = lastTaskRow - 3;
-const taskDataRaw = taskSheet.getRange(4, 1, height, 6).getValues();
+const taskDataRaw = taskSheet.getRange(4, 1, height, 7).getValues();
 const taskBgColors = taskSheet.getRange(4, 1, height, 1).getBackgrounds();
 const now = new Date();
 const timeZone = ss.getSpreadsheetTimeZone();
 const timestamp = Utilities.formatDate(now, timeZone, "dd.MM.yyyy HH:mm");
-const docTime = Utilities.formatDate(now, timeZone, "dd.MM.yyyy HH:mm:ss");
+const takenTimes = {};
+for (var timeIndex = 0; timeIndex < taskDataRaw.length; timeIndex++) {
+  var usedTime = normalizeDetailTime_(taskDataRaw[timeIndex][6]);
+  if (usedTime) takenTimes[usedTime] = true;
+}
 
 const plans = [];
 const missingParts = [];
@@ -280,7 +292,10 @@ taskDataRaw.forEach(function(row, index) {
 
   const plan = assignDetail_(detailName, quantity, operations, workerState, loaded.locksmithSpecs, timestamp);
   plan.row = rowNum;
-  plan.time = docTime;
+  plan.time = normalizeDetailTime_(row[6]) || nextDetailTime_(takenTimes, timeZone);
+  Object.keys(plan.rowsByWorker).forEach(function(workerName) {
+    if (plan.rowsByWorker[workerName]) plan.rowsByWorker[workerName][3] = plan.time;
+  });
   plan.project = project;
   plan.urgent = isUrgentMark_(row[5]);
   missingParts.push.apply(missingParts, plan.missingParts);
@@ -309,6 +324,9 @@ applyTaskRowResults_(taskSheet, plans.map(function(plan) {
     color: plan.ok ? COLOR_ROW_ASSIGNED : COLOR_ROW_FAILED
   };
 }));
+plans.forEach(function(plan) {
+  if (plan.ok && plan.time) taskSheet.getRange(plan.row, 7).setValue(plan.time);
+});
 
 const missingSheets = [];
 Object.keys(workerState).forEach(function(name) {
@@ -902,7 +920,8 @@ plans.forEach(function(plan) {
     if (!buckets[workerName]) buckets[workerName] = [];
     buckets[workerName].push({
       values: plan.rowsByWorker[workerName],
-      color: plan.urgent && index === 0 ? COLOR_ROW_URGENT : COLOR_ROW_NEW
+      color: plan.urgent && index === 0 ? COLOR_ROW_URGENT : COLOR_ROW_NEW,
+      time: plan.time || ""
     });
   });
 });
@@ -916,6 +935,9 @@ Object.keys(buckets).forEach(function(workerName) {
   range.setValues(rows.map(function(row) { return row.values; }));
   range.setBackgrounds(rows.map(function(row) {
     return [row.color, row.color, row.color, row.color];
+  }));
+  worker.sheet.getRange(nextRow, 1, rows.length, 1).setNotes(rows.map(function(row) {
+    return [row.time || ""];
   }));
   sortWorkerSheetByColor_(worker.sheet);
   count += rows.length;
@@ -1332,7 +1354,7 @@ function isSingleColumnRule_(rule, column) {
         var minutes = calculateDecimalMinutes(startCell.getValue(), endCell.getValue());
         if (minutes !== "" && minutes !== null) factCell.setValue(minutes);
       }
-      markWorkerFinishedOnTask_(sheet.getName(), nameCell.getValue(), sheet.getRange(row, 2).getValue());
+      markWorkerFinishedOnTask_(sheet.getName(), nameCell.getValue(), sheet.getRange(row, 2).getValue(), nameCell.getNote());
     }
     sortWorkerSheetByColor_(sheet);
   }
@@ -1424,7 +1446,7 @@ return;
    * і фарбує цю деталь яскраво-жовтим на аркуші наступного.
    * Коли закреслене останнє ім'я цього рядка, рядок A:E стає зеленим.
    */
-  function markWorkerFinishedOnTask_(workerName, detailLabel, qty) {
+  function markWorkerFinishedOnTask_(workerName, detailLabel, qty, detailTime) {
     var taskSheet = getSheetCaseInsensitive(SpreadsheetApp.getActiveSpreadsheet(), "Завдання");
     if (!taskSheet) return;
   
@@ -1433,16 +1455,19 @@ return;
   
     var cleanDetail = cleanDetailName(detailLabel);
     var worker = String(workerName || "").trim();
+    var wantTime = normalizeDetailTime_(detailTime);
     if (!cleanDetail || !worker) return;
   
     var height = lastRow - 3;
     var names = taskSheet.getRange(4, 1, height, 1).getValues();
     var qtys = taskSheet.getRange(4, 2, height, 1).getValues();
     var chains = taskSheet.getRange(4, 4, height, 1).getRichTextValues();
+    var times = taskSheet.getRange(4, 7, height, 1).getValues();
   
     var qtyNum = (qty === "" || qty === null || qty === undefined) ? null : Number(qty);
     var exact = [];
     var loose = [];
+    var timed = [];
   
     for (var i = 0; i < names.length; i++) {
       if (cleanDetailName(names[i][0]) !== cleanDetail) continue;
@@ -1452,19 +1477,20 @@ return;
       if (!token) continue;
   
       var item = { row: i + 4, rich: rich, token: token };
+      var rowTime = normalizeDetailTime_(times[i][0]);
+      if (wantTime && rowTime === wantTime) timed.push(item);
       var rowQty = Number(qtys[i][0]);
       if (qtyNum !== null && !isNaN(qtyNum) && !isNaN(rowQty) && rowQty === qtyNum) exact.push(item);
       else loose.push(item);
     }
   
-    // Якщо однакова деталь і кількість виписані кілька разів,
-    // закреслюємо нижній рядок: це щойно видане завдання.
-    var hit = exact.length ? exact[exact.length - 1] : (loose.length === 1 ? loose[0] : null);
+    // Однаковий рядок береться за часом із колонки «Час».
+    var hit = timed.length ? timed[timed.length - 1] : (exact.length ? exact[exact.length - 1] : (loose.length === 1 ? loose[0] : null));
     if (!hit) return;
   
     var updated = applyStrikethrough_(hit.rich, hit.token.start, hit.token.end);
     taskSheet.getRange(hit.row, 4).setRichTextValue(updated);
-    highlightNextWorkerDetail_(nextWorkerAfter_(updated, hit.token), cleanDetail, qtyNum, isUrgentMark_(taskSheet.getRange(hit.row, 6).getValue()));
+    highlightNextWorkerDetail_(nextWorkerAfter_(updated, hit.token), cleanDetail, qtyNum, isUrgentMark_(taskSheet.getRange(hit.row, 6).getValue()), wantTime);
 
     if (chainLastWorkerStruck_(updated)) {
       taskSheet.getRange(hit.row, 1, 1, 5).setBackground("#b6d7a8");
@@ -1485,7 +1511,7 @@ return;
     return "";
   }
 
-  function highlightNextWorkerDetail_(nextName, cleanDetail, qtyNum, urgent) {
+  function highlightNextWorkerDetail_(nextName, cleanDetail, qtyNum, urgent, detailTime) {
     if (!nextName || !cleanDetail) return;
     var sheet = getSheetCaseInsensitive(SpreadsheetApp.getActiveSpreadsheet(), nextName);
     if (!sheet) return;
@@ -1494,15 +1520,25 @@ return;
 
     var count = last - 2;
     var names = sheet.getRange(3, 1, count, 1).getValues();
+    var notes = sheet.getRange(3, 1, count, 1).getNotes();
     var qtys = sheet.getRange(3, 2, count, 1).getValues();
     var actions = sheet.getRange(3, 5, count, 1).getValues();
+    var wantTime = normalizeDetailTime_(detailTime);
     var hitRow = 0;
+    var looseRow = 0;
     for (var i = 0; i < count; i++) {
       if (cleanDetailName(names[i][0]) !== cleanDetail) continue;
       var rowQty = Number(qtys[i][0]);
       if (qtyNum !== null && !isNaN(qtyNum) && !isNaN(rowQty) && rowQty !== qtyNum) continue;
       if (String(actions[i][0] || "").trim().toLowerCase() === "зробив") continue;
-      hitRow = i + 3;
+      var note = String(notes[i][0] || "").trim();
+      if (wantTime && note === wantTime) hitRow = i + 3;
+      else if (!note) looseRow = i + 3;
+      else if (!wantTime) hitRow = i + 3;
+    }
+    if (!hitRow && looseRow) {
+      hitRow = looseRow;
+      if (wantTime) sheet.getRange(hitRow, 1).setNote(wantTime);
     }
     if (!hitRow) return;
     sheet.getRange(hitRow, 1, 1, 4).setBackground(urgent ? COLOR_ROW_URGENT : COLOR_ROW_READY);
@@ -1751,15 +1787,18 @@ function startDetailByScan_(raw) {
   var names = taskSheet.getRange(4, 1, height, 1).getValues();
   var qtys = taskSheet.getRange(4, 2, height, 1).getValues();
   var chains = taskSheet.getRange(4, 4, height, 1).getRichTextValues();
+  var times = taskSheet.getRange(4, 7, height, 1).getValues();
   var hits = [];
 
   for (var i = 0; i < names.length; i++) {
     if (cleanDetailName(names[i][0]) !== parsed.name) continue;
     var rowQty = Number(qtys[i][0]);
     if (parsed.qty !== null && !isNaN(parsed.qty) && !isNaN(rowQty) && rowQty !== parsed.qty) continue;
+    var rowTime = normalizeDetailTime_(times[i][0]);
+    if (parsed.time && rowTime !== parsed.time) continue;
     var worker = currentChainWorker_(chains[i][0]);
     if (!worker) continue;
-    hits.push({ qty: rowQty, worker: worker });
+    hits.push({ qty: rowQty, worker: worker, time: rowTime });
   }
 
   if (!hits.length) {
@@ -1773,7 +1812,7 @@ function startDetailByScan_(raw) {
     var hit = hits[h];
     var sheet = getSheetCaseInsensitive(ss, hit.worker);
     if (!sheet) continue;
-    var found = findWorkerDetailRow_(sheet, parsed.name, isNaN(hit.qty) ? null : hit.qty);
+    var found = findWorkerDetailRow_(sheet, parsed.name, isNaN(hit.qty) ? null : hit.qty, hit.time);
     if (!found) continue;
     hit.sheet = sheet;
     hit.found = found;
@@ -1784,16 +1823,17 @@ function startDetailByScan_(raw) {
 
   if (open.length > 1) {
     var lines = [];
-    for (var o = 0; o < open.length; o++) lines.push(open[o].worker + ", кількість " + open[o].qty);
-    return { title: "Кілька деталей", text: "Однакових деталей кілька. Додайте кількість у код, наприклад через знак |.\n" + lines.join("\n") };
+    for (var o = 0; o < open.length; o++) lines.push(open[o].worker + ", кількість " + open[o].qty + (open[o].time ? ", " + open[o].time : ""));
+    return { title: "Кілька деталей", text: "Однакових деталей кілька. Зробіть QR ще раз: у коді має бути час із колонки «Час».\n" + lines.join("\n") };
   }
   if (open.length === 1) {
     var one = open[0];
+    if (one.found.bind && one.time) one.sheet.getRange(one.found.waiting, 1).setNote(one.time);
     var marked = markWorkerTook_(one.sheet, one.found.waiting);
     if (!marked.ok) {
       return { title: "Вже почато", text: one.worker + " уже взяв «" + parsed.name + "». Початок: " + marked.time };
     }
-    return { title: "Взято", text: one.worker + " почав «" + parsed.name + "», кількість " + one.qty + ". Початок: " + marked.time };
+    return { title: "Взято", text: one.worker + " почав «" + parsed.name + "», кількість " + one.qty + (one.time ? ", " + one.time : "") + ". Початок: " + marked.time };
   }
   if (begun.length) {
     var current = begun[begun.length - 1];
@@ -1809,17 +1849,46 @@ function startDetailByScan_(raw) {
 function parseScanCode_(raw) {
   var text = String(raw || "").replace(/\u00a0/g, " ").trim();
   var qty = null;
+  var time = "";
   var name = text;
-  var split = text.split(/\s*[|;\n\t]\s*/);
-  if (split.length === 1 && text.indexOf(",") !== -1) split = text.split(/\s*,\s*/);
+  var split = text.split("|");
   if (split.length >= 2) {
-    var last = split[split.length - 1].replace(",", ".").trim();
-    if (/^\d+(\.\d+)?$/.test(last)) {
-      qty = Number(last);
-      name = split.slice(0, -1).join(" ").trim();
+    var last = split[split.length - 1].trim();
+    if (isDetailTime_(last)) {
+      time = last;
+      split = split.slice(0, -1);
+      last = split.length ? split[split.length - 1].trim() : "";
     }
+    if (split.length >= 2 && /^\d+(\.\d+)?$/.test(last.replace(",", "."))) {
+      qty = Number(last.replace(",", "."));
+      split = split.slice(0, -1);
+    }
+    name = split.join("|").trim();
   }
-  return { name: cleanDetailName(name), qty: qty };
+  return { name: cleanDetailName(name), qty: qty, time: time };
+}
+
+function isDetailTime_(value) {
+  return /^\d{2}\.\d{2}\.\d{4} \d{2}:\d{2}:\d{2}$/.test(String(value || "").trim());
+}
+
+function normalizeDetailTime_(value) {
+  if (value instanceof Date && !isNaN(value.getTime())) {
+    return Utilities.formatDate(value, Session.getScriptTimeZone(), "dd.MM.yyyy HH:mm:ss");
+  }
+  var text = String(value || "").trim();
+  return isDetailTime_(text) ? text : "";
+}
+
+function nextDetailTime_(taken, timeZone) {
+  var stamp = new Date();
+  var text = Utilities.formatDate(stamp, timeZone, "dd.MM.yyyy HH:mm:ss");
+  while (taken[text]) {
+    stamp = new Date(stamp.getTime() + 1000);
+    text = Utilities.formatDate(stamp, timeZone, "dd.MM.yyyy HH:mm:ss");
+  }
+  taken[text] = true;
+  return text;
 }
 
 function currentChainWorker_(rich) {
@@ -1832,29 +1901,37 @@ function currentChainWorker_(rich) {
   return "";
 }
 
-function findWorkerDetailRow_(sheet, cleanDetail, qtyNum) {
+function findWorkerDetailRow_(sheet, cleanDetail, qtyNum, time) {
   var last = sheet.getLastRow();
   if (last < 3) return null;
   var count = last - 2;
   var names = sheet.getRange(3, 1, count, 1).getValues();
+  var notes = sheet.getRange(3, 1, count, 1).getNotes();
   var qtys = sheet.getRange(3, 2, count, 1).getValues();
   var actions = sheet.getRange(3, 5, count, 1).getValues();
   var starts = sheet.getRange(3, 6, count, 1).getValues();
   var waiting = 0;
   var started = 0;
   var done = 0;
+  var loose = 0;
   for (var i = 0; i < count; i++) {
     if (cleanDetailName(names[i][0]) !== cleanDetail) continue;
     var rowQty = Number(qtys[i][0]);
     if (qtyNum !== null && !isNaN(qtyNum) && !isNaN(rowQty) && rowQty !== qtyNum) continue;
     var action = String(actions[i][0] || "").trim().toLowerCase();
     var row = i + 3;
+    var note = String(notes[i][0] || "").trim();
+    if (time && note !== time) {
+      if (!note && action !== "зробив" && action !== "взяв" && action !== "обрати" && !starts[i][0]) loose = row;
+      continue;
+    }
     if (action === "зробив") done = row;
     else if (action === "взяв" || action === "обрати" || starts[i][0]) started = row;
     else waiting = row;
   }
+  if (time && !waiting && !started && !done && loose) return { waiting: loose, started: 0, done: 0, bind: true };
   if (!waiting && !started && !done) return null;
-  return { waiting: waiting, started: started, done: done };
+  return { waiting: waiting, started: started, done: done, bind: false };
 }
 
 function markWorkerTook_(sheet, row) {
@@ -1922,18 +1999,36 @@ function showDetailQr() {
     return;
   }
 
+  ensureTimeHeader_(sheet);
+  var takenTimes = {};
+  var lastTimeRow = sheet.getLastRow();
+  if (lastTimeRow >= 4) {
+    var existingTimes = sheet.getRange(4, 7, lastTimeRow - 3, 1).getValues();
+    for (var t = 0; t < existingTimes.length; t++) {
+      var used = normalizeDetailTime_(existingTimes[t][0]);
+      if (used) takenTimes[used] = true;
+    }
+  }
+  var timeZone = SpreadsheetApp.getActiveSpreadsheet().getSpreadsheetTimeZone();
+
   var images = [];
   for (var row = start; row <= end; row++) {
     var name = cleanDetailName(sheet.getRange(row, 1).getValue());
     if (!name) continue;
     var qty = sheet.getRange(row, 2).getValue();
-    var payload = detailQrPayload_(name, qty);
+    var timeCell = sheet.getRange(row, 7);
+    var time = normalizeDetailTime_(timeCell.getValue());
+    if (!time) {
+      time = nextDetailTime_(takenTimes, timeZone);
+      timeCell.setValue(time);
+    }
+    var payload = detailQrPayload_(name, qty, time);
     var png = fetchQrPng_(payload);
     if (!png) {
       ss.toast("Не вдалося зробити QR. Перевірте інтернет і спробуйте ще раз.", "QR", 8);
       return;
     }
-    images.push({ payload: payload, file: detailQrFileName_(name, qty), png: png });
+    images.push({ payload: payload, file: detailQrFileName_(name, qty, time), png: png });
   }
   if (!images.length) {
     ss.toast("У вибраних рядках немає назви деталі.", "QR", 6);
@@ -1947,16 +2042,20 @@ function showDetailQr() {
   );
 }
 
-function detailQrPayload_(name, qty) {
+function detailQrPayload_(name, qty, time) {
+  var payload = name;
   var number = Number(qty);
-  if (qty !== "" && qty !== null && qty !== undefined && !isNaN(number)) return name + "|" + number;
-  return name;
+  if (qty !== "" && qty !== null && qty !== undefined && !isNaN(number)) payload += "|" + number;
+  if (time) payload += "|" + time;
+  return payload;
 }
 
-function detailQrFileName_(name, qty) {
+function detailQrFileName_(name, qty, time) {
   var base = String(name).replace(/[\\/:*?"<>|]/g, "-").replace(/\s+/g, " ").trim();
   var number = Number(qty);
   if (qty !== "" && qty !== null && qty !== undefined && !isNaN(number)) base += "-" + number;
+  var clock = String(time || "").replace(/[\\/:*?"<>| ]/g, "-");
+  if (clock) base += "-" + clock;
   if (!base) base = "qr";
   return base + ".png";
 }

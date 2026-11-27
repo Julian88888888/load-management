@@ -17,7 +17,7 @@
 <body>
   <main>
     <h1>Сканер</h1>
-    <p>Наведіть камеру на код. Кожне сканування додає цей текст новим рядком на аркуш «Скан».</p>
+    <p>Наведіть камеру на код деталі. Таблиця поставить «Взяв» тому, чия зараз черга. Однаковий код із різним часом — це різні деталі.</p>
     <button id="scan" type="button">Сканувати</button>
     <p id="status"></p>
     <div id="reader"></div>
@@ -33,7 +33,7 @@
       var back = location.href.split("?")[0];
       return SCRIPT_URL
         + "?code=" + encodeURIComponent(code)
-        + "&action=log"
+        + "&action=start"
         + "&back=" + encodeURIComponent(back);
     }
 
