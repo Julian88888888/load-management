@@ -9,82 +9,36 @@
     main { max-width: 520px; margin: 0 auto; padding: 20px 16px 40px; }
     h1 { font-size: 28px; margin: 0 0 8px; }
     p { font-size: 18px; line-height: 1.4; color: #ddd; }
-    label { display: block; font-size: 16px; margin: 18px 0 8px; }
-    input { width: 100%; box-sizing: border-box; font-size: 16px; padding: 12px; border-radius: 8px; border: 0; }
-    button, .btn { display: block; width: 100%; box-sizing: border-box; margin-top: 14px; padding: 16px; border: 0; border-radius: 10px; background: #00ffff; color: #000; font-size: 22px; font-weight: 700; text-align: center; }
-    button.link { background: transparent; color: #9ad; font-size: 16px; font-weight: 500; }
+    button { display: block; width: 100%; box-sizing: border-box; margin-top: 14px; padding: 16px; border: 0; border-radius: 10px; background: #00ffff; color: #000; font-size: 22px; font-weight: 700; }
     #reader { margin-top: 16px; border-radius: 12px; overflow: hidden; }
     #status { min-height: 1.4em; }
   </style>
 </head>
 <body>
   <main>
-    <h1>Початок роботи</h1>
-    <p id="hint">Наведіть камеру на код деталі. Таблиця сама поставить «Взяв» тому, чия зараз черга.</p>
-    <div id="setup">
-      <label for="script">Адреса скрипта</label>
-      <input id="script" type="url" inputmode="url" placeholder="https://script.google.com/macros/s/.../exec" autocomplete="off">
-      <button id="save" type="button">Зберегти</button>
-    </div>
-    <button id="scan" type="button" hidden>Сканувати</button>
+    <h1>Сканер</h1>
+    <p>Наведіть камеру на код. Кожне сканування додає цей текст новим рядком на аркуш «Скан».</p>
+    <button id="scan" type="button">Сканувати</button>
     <p id="status"></p>
     <div id="reader"></div>
-    <button id="change" class="link" type="button" hidden>Змінити адресу скрипта</button>
   </main>
   <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
   <script>
-    var KEY = "scanScriptUrl";
-    var scriptInput = document.getElementById("script");
-    var setup = document.getElementById("setup");
-    var scanButton = document.getElementById("scan");
-    var changeButton = document.getElementById("change");
+    var SCRIPT_URL = "https://script.google.com/macros/s/AKfycbz0-0DpqHhNtRyBxETwXcP4QpLoSkH7M4DCB7rOYvoBtYN7-PMdTAbQIPkj70BIeVs/exec";
     var status = document.getElementById("status");
     var scanner = null;
     var sent = false;
 
-    function savedUrl() {
-      return localStorage.getItem(KEY) || "";
-    }
-
-    function showReady() {
-      setup.hidden = true;
-      scanButton.hidden = false;
-      changeButton.hidden = false;
-      status.textContent = "";
-    }
-
-    function showSetup() {
-      setup.hidden = false;
-      scanButton.hidden = true;
-      changeButton.hidden = true;
-      scriptInput.value = savedUrl();
-      stopCamera();
-    }
-
-    function scriptStartUrl(base, code) {
-      var join = base.indexOf("?") >= 0 ? "&" : "?";
+    function scriptStartUrl(code) {
       var back = location.href.split("?")[0];
-      return base + join
-        + "code=" + encodeURIComponent(code)
-        + "&action=start"
+      return SCRIPT_URL
+        + "?code=" + encodeURIComponent(code)
+        + "&action=log"
         + "&back=" + encodeURIComponent(back);
     }
 
     function go(code) {
-      var base = savedUrl();
-      if (!base) {
-        status.textContent = "Спочатку збережіть адресу скрипта.";
-        showSetup();
-        return;
-      }
-      location.href = scriptStartUrl(base, code);
-    }
-
-    function stopCamera() {
-      if (!scanner) return;
-      scanner.stop().catch(function() {}).then(function() {
-        scanner.clear();
-      });
+      location.href = scriptStartUrl(code);
     }
 
     function startCamera() {
@@ -110,21 +64,7 @@
       });
     }
 
-    document.getElementById("save").addEventListener("click", function() {
-      var url = scriptInput.value.trim();
-      if (url.indexOf("https://script.google.com/") !== 0) {
-        status.textContent = "Потрібна адреса, яка починається з https://script.google.com/";
-        return;
-      }
-      localStorage.setItem(KEY, url);
-      showReady();
-    });
-
-    scanButton.addEventListener("click", startCamera);
-    changeButton.addEventListener("click", showSetup);
-
-    if (savedUrl()) showReady();
-    else showSetup();
+    document.getElementById("scan").addEventListener("click", startCamera);
   </script>
 </body>
 </html>

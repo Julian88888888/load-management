@@ -79,6 +79,7 @@ function roundMinutes_(value) {
     const ui = SpreadsheetApp.getUi();
     ui.createMenu('🚀 Автоматизація')
       .addItem('Розподілити завдання', 'distributeTasks')
+      .addItem('QR деталі', 'showDetailQr')
       .addItem('Пошук по всіх аркушах', 'searchAcrossSheets')
       .addItem('Застосувати форматування', 'applyConditionalFormattingToAllSheets')
     .addItem('Вирівняти аркуші виконавців', 'alignWorkerSheets')
@@ -1676,7 +1677,10 @@ function doGet(e) {
   var action = String(params.action || "start").trim().toLowerCase();
   var back = String(params.back || "");
   if (!code) {
-    return scanPage_("Сканер", "Відкрийте сторінку сканера на телефоні і наведіть камеру на код деталі.", back);
+    return scanPage_("Сканер", "Відкрийте сторінку сканера на телефоні і наведіть камеру на код.", back);
+  }
+  if (action === "log" || action === "скан") {
+    return logScanPage_(code, back);
   }
   if (action !== "start" && action !== "початок") {
     return scanPage_("Немає такої дії", "Зараз сканер передає лише початок роботи.", back);
@@ -1697,6 +1701,39 @@ function doGet(e) {
   } finally {
     if (locked) lock.releaseLock();
   }
+}
+
+function logScanPage_(code, back) {
+  var lock = LockService.getScriptLock();
+  var locked = false;
+  try {
+    lock.waitLock(20000);
+    locked = true;
+    var result = appendScanLog_(code);
+    return scanPage_(result.title, result.text, back);
+  } catch (err) {
+    if (!locked) {
+      return scanPage_("Зайнято", "Таблиця зайнята іншим скануванням. Зачекайте кілька секунд і скануйте знову.", back);
+    }
+    return scanPage_("Помилка", String(err && err.message ? err.message : err), back);
+  } finally {
+    if (locked) lock.releaseLock();
+  }
+}
+
+function appendScanLog_(text) {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheet = ss.getSheetByName("Скан");
+  if (!sheet) {
+    sheet = ss.insertSheet("Скан");
+    sheet.getRange("A1").setValue("Скан").setFontWeight("bold");
+    sheet.getRange("C1").setFormula('=IMAGE("https://quickchart.io/qr?text=Ylian&size=300&margin=1")');
+    sheet.setRowHeight(1, 320);
+    sheet.setColumnWidth(3, 320);
+  }
+  var next = Math.max(sheet.getLastRow(), 1) + 1;
+  sheet.getRange(next, 1).setValue(text);
+  return { title: "Записано", text: "На аркуші «Скан» додано: " + text };
 }
 
 function startDetailByScan_(raw) {
@@ -1858,4 +1895,112 @@ function scanEscape_(value) {
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
+}
+
+/**
+ * Показує QR вибраних рядків аркуша «Завдання» і дає зберегти кожен як PNG.
+ * У коді назва деталі, а якщо є кількість — ще й вона через знак |.
+ */
+function showDetailQr() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheet = ss.getActiveSheet();
+  if (!sheet || sheet.getName().toLowerCase().trim() !== "завдання") {
+    ss.toast("Станьте на рядок деталі на аркуші «Завдання».", "QR", 6);
+    return;
+  }
+  var range = sheet.getActiveRange();
+  if (!range) return;
+  var start = range.getRow();
+  var end = range.getLastRow();
+  if (end < 4) {
+    ss.toast("Оберіть рядок з деталлю, не заголовок.", "QR", 6);
+    return;
+  }
+  if (start < 4) start = 4;
+  if (end - start > 11) {
+    ss.toast("За раз можна зробити до 12 кодів. Оберіть менше рядків.", "QR", 6);
+    return;
+  }
+
+  var images = [];
+  for (var row = start; row <= end; row++) {
+    var name = cleanDetailName(sheet.getRange(row, 1).getValue());
+    if (!name) continue;
+    var qty = sheet.getRange(row, 2).getValue();
+    var payload = detailQrPayload_(name, qty);
+    var png = fetchQrPng_(payload);
+    if (!png) {
+      ss.toast("Не вдалося зробити QR. Перевірте інтернет і спробуйте ще раз.", "QR", 8);
+      return;
+    }
+    images.push({ payload: payload, file: detailQrFileName_(name, qty), png: png });
+  }
+  if (!images.length) {
+    ss.toast("У вибраних рядках немає назви деталі.", "QR", 6);
+    return;
+  }
+
+  var height = Math.min(160 + images.length * 380, 720);
+  SpreadsheetApp.getUi().showModalDialog(
+    HtmlService.createHtmlOutput(detailQrDialogHtml_(images)).setWidth(440).setHeight(height),
+    "QR деталі"
+  );
+}
+
+function detailQrPayload_(name, qty) {
+  var number = Number(qty);
+  if (qty !== "" && qty !== null && qty !== undefined && !isNaN(number)) return name + "|" + number;
+  return name;
+}
+
+function detailQrFileName_(name, qty) {
+  var base = String(name).replace(/[\\/:*?"<>|]/g, "-").replace(/\s+/g, " ").trim();
+  var number = Number(qty);
+  if (qty !== "" && qty !== null && qty !== undefined && !isNaN(number)) base += "-" + number;
+  if (!base) base = "qr";
+  return base + ".png";
+}
+
+function fetchQrPng_(text) {
+  var url = "https://quickchart.io/qr?format=png&size=480&margin=1&text=" + encodeURIComponent(text);
+  var response = UrlFetchApp.fetch(url, { muteHttpExceptions: true });
+  if (response.getResponseCode() !== 200) return "";
+  var bytes = response.getContent();
+  if (!bytes || bytes.length < 100) return "";
+  return Utilities.base64Encode(bytes);
+}
+
+function detailQrDialogHtml_(images) {
+  var data = JSON.stringify(images).replace(/</g, "\\u003c");
+  return '<!DOCTYPE html><html><head><meta charset="utf-8"><style>'
+    + 'body{font-family:sans-serif;margin:16px;color:#111}'
+    + 'img{width:300px;height:300px;display:block;background:#fff}'
+    + 'p{font-size:16px;word-break:break-all;margin:8px 0}'
+    + 'button{font-size:18px;padding:12px 16px;margin:0 0 28px;cursor:pointer;border:0;border-radius:8px;background:#111;color:#fff}'
+    + '</style></head><body><div id="list"></div><script>'
+    + 'var images=' + data + ';'
+    + 'var list=document.getElementById("list");'
+    + 'images.forEach(function(item){'
+    + 'var img=document.createElement("img");'
+    + 'img.src="data:image/png;base64,"+item.png;'
+    + 'img.alt=item.payload;'
+    + 'var p=document.createElement("p");'
+    + 'p.textContent=item.payload;'
+    + 'var button=document.createElement("button");'
+    + 'button.type="button";'
+    + 'button.textContent="Зберегти картинку";'
+    + 'button.onclick=function(){savePng(item);};'
+    + 'list.appendChild(img);list.appendChild(p);list.appendChild(button);'
+    + '});'
+    + 'function savePng(item){'
+    + 'var binary=atob(item.png);'
+    + 'var bytes=new Uint8Array(binary.length);'
+    + 'for(var i=0;i<binary.length;i++)bytes[i]=binary.charCodeAt(i);'
+    + 'var url=URL.createObjectURL(new Blob([bytes],{type:"image/png"}));'
+    + 'var a=document.createElement("a");'
+    + 'a.href=url;a.download=item.file;'
+    + 'document.body.appendChild(a);a.click();a.remove();'
+    + 'setTimeout(function(){URL.revokeObjectURL(url);},1000);'
+    + '}'
+    + '</script></body></html>';
 }
