@@ -26,7 +26,7 @@ function stripBracketGroups_(text) {
   return out;
 }
 
-var WORKER_SHEETS_IGNORE = ["таблиця", "приход", "чистік", "задачі", "калькулятор розрахунку", "рівень", "довідник деталей", "завдання"];
+var WORKER_SHEETS_IGNORE = ["таблиця", "приход", "чистік", "задачі", "калькулятор розрахунку", "рівень", "довідник деталей", "завдання", "доступ"];
 var SEARCH_SHEETS_IGNORE = ["таблиця", "приход", "чистік"];
 var CUTTING_SPECS = ["відрізна", "пило-отрезная", "пило-відрізна", "заготівельна(різання)", "отрезная"];
 var WELDING_SPECS = ["дуговая сварка в смеси инертных и активных газов плавящимся электродом", "дугове зварювання в інертних газах електродом, що не плавиться, з присадним металом", "зварювання"];
@@ -108,7 +108,7 @@ function ensureTimeHeader_(sheet) {
 function buildNavigationSheet() {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var logicOrder = ["завдання", "довідник деталей", "рівень"];
-  var skipAsWorker = ["меню", "таблиця", "приход", "чистік", "задачі", "калькулятор розрахунку", "рівень", "довідник деталей", "завдання"];
+  var skipAsWorker = ["меню", "таблиця", "приход", "чистік", "задачі", "калькулятор розрахунку", "рівень", "довідник деталей", "завдання", "доступ"];
   var logic = [];
   var workers = [];
   var other = [];
@@ -1712,9 +1712,7 @@ function doGet(e) {
   var code = String(params.code || "").trim();
   var action = String(params.action || "start").trim().toLowerCase();
   var back = String(params.back || "");
-  if (!code) {
-    return scanPage_("Сканер", "Відкрийте сторінку сканера на телефоні і наведіть камеру на код.", back);
-  }
+  if (!code) return workerAppPage_();
   if (action === "log" || action === "скан") {
     return logScanPage_(code, back);
   }
@@ -1966,6 +1964,125 @@ function scanPage_(title, text, back) {
   return HtmlService.createHtmlOutput(html).setTitle(title);
 }
 
+/**
+ * Аркуш «Доступ»: телефон, прізвище, ім’я і аркуш виконавця.
+ * Порожній телефон доступу не дає. Усі три поля мають збігтися з рядком.
+ */
+function findWorkerAccess_(phone, surname, name) {
+  var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName("Доступ");
+  if (!sheet) return null;
+  var last = sheet.getLastRow();
+  if (last < 2) return null;
+  var rows = sheet.getRange(2, 1, last - 1, 4).getValues();
+  var wantPhone = normalizePhone_(phone);
+  var wantSurname = normalizePerson_(surname);
+  var wantName = normalizePerson_(name);
+  if (!wantPhone) return null;
+  for (var i = 0; i < rows.length; i++) {
+    var rowPhone = normalizePhone_(rows[i][0]);
+    if (!rowPhone || rowPhone !== wantPhone) continue;
+    if (normalizePerson_(rows[i][1]) !== wantSurname) continue;
+    if (normalizePerson_(rows[i][2]) !== wantName) continue;
+    var worker = String(rows[i][3] || "").trim();
+    if (!worker) continue;
+    return {
+      worker: worker,
+      phone: rowPhone,
+      surname: String(rows[i][1] || "").trim(),
+      name: String(rows[i][2] || "").trim()
+    };
+  }
+  return null;
+}
+
+function findAccessByPhone_(phone) {
+  var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName("Доступ");
+  if (!sheet) return null;
+  var last = sheet.getLastRow();
+  if (last < 2) return null;
+  var want = normalizePhone_(phone);
+  if (want.length < 12) return null;
+  var rows = sheet.getRange(2, 1, last - 1, 4).getValues();
+  for (var i = 0; i < rows.length; i++) {
+    if (normalizePhone_(rows[i][0]) !== want) continue;
+    var worker = String(rows[i][3] || "").trim();
+    if (!worker) continue;
+    return {
+      worker: worker,
+      phone: want,
+      surname: String(rows[i][1] || "").trim(),
+      name: String(rows[i][2] || "").trim()
+    };
+  }
+  return null;
+}
+
+function listMyTasks(phone) {
+  var access = findAccessByPhone_(phone);
+  if (!access) return { ok: false, message: "Цей номер не знайдено в аркуші «Доступ»." };
+  var sheet = getSheetCaseInsensitive(SpreadsheetApp.getActiveSpreadsheet(), access.worker);
+  if (!sheet) return { ok: false, message: "Аркуш «" + access.worker + "» не знайдено." };
+  var person = [access.name, access.surname].filter(function(part) { return part; }).join(" ");
+  var tasks = [];
+  var last = sheet.getLastRow();
+  if (last >= 3) {
+    var count = last - 2;
+    var values = sheet.getRange(3, 1, count, 6).getValues();
+    var zone = Session.getScriptTimeZone();
+    for (var i = 0; i < count; i++) {
+      var name = String(values[i][0] || "").trim();
+      if (!name) continue;
+      tasks.push({
+        row: i + 3,
+        name: name,
+        qty: values[i][1] === "" || values[i][1] === null ? "" : String(values[i][1]),
+        date: formatTaskStamp_(values[i][3], zone),
+        action: String(values[i][4] || "").trim(),
+        start: formatTaskStamp_(values[i][5], zone)
+      });
+    }
+  }
+  return { ok: true, person: person || access.worker, worker: access.worker, tasks: tasks };
+}
+
+function takeMyTask(phone, row) {
+  var access = findAccessByPhone_(phone);
+  if (!access) return { ok: false, message: "Немає доступу." };
+  var sheet = getSheetCaseInsensitive(SpreadsheetApp.getActiveSpreadsheet(), access.worker);
+  var line = Number(row);
+  if (!sheet || !line || line < 3) return { ok: false, message: "Немає такого рядка." };
+  if (!String(sheet.getRange(line, 1).getValue() || "").trim()) return { ok: false, message: "Порожній рядок." };
+  var lock = LockService.getScriptLock();
+  var locked = false;
+  try {
+    lock.waitLock(20000);
+    locked = true;
+    var marked = markWorkerTook_(sheet, line);
+    if (!marked.ok) return { ok: false, message: "Вже взято. Початок: " + marked.time };
+    return { ok: true, message: "Взято. Початок: " + marked.time };
+  } catch (err) {
+    if (!locked) return { ok: false, message: "Таблиця зайнята. Натисніть «Оновити» ще раз." };
+    return { ok: false, message: String(err && err.message ? err.message : err) };
+  } finally {
+    if (locked) lock.releaseLock();
+  }
+}
+
+function formatTaskStamp_(value, zone) {
+  if (value instanceof Date && !isNaN(value.getTime())) {
+    return Utilities.formatDate(value, zone, "dd.MM.yyyy HH:mm:ss");
+  }
+  return String(value || "").trim();
+}
+
+function normalizePhone_(value) {
+  return String(value || "").replace(/\D/g, "");
+}
+
+function normalizePerson_(value) {
+  return String(value || "").replace(/\s+/g, " ").trim().toLowerCase();
+}
+
 function scanEscape_(value) {
   return String(value || "")
     .replace(/&/g, "&amp;")
@@ -2102,4 +2219,92 @@ function detailQrDialogHtml_(images) {
     + 'setTimeout(function(){URL.revokeObjectURL(url);},1000);'
     + '}'
     + '</script></body></html>';
+}
+
+function workerAppPage_() {
+  var html = '<!DOCTYPE html><html lang="uk"><head><meta charset="utf-8">'
+    + '<meta name="viewport" content="width=device-width, initial-scale=1">'
+    + '<title>Робота</title><style>'
+    + 'body{margin:0;font-family:sans-serif;background:#111;color:#fff}'
+    + 'main{max-width:560px;margin:0 auto;padding:20px 16px 48px}'
+    + 'h1{font-size:28px;margin:0 0 8px}'
+    + 'p{font-size:18px;line-height:1.4;color:#ddd}'
+    + 'label{display:block;margin:16px 0 8px;font-size:16px}'
+    + 'input{width:100%;box-sizing:border-box;font-size:22px;padding:14px;border:0;border-radius:10px}'
+    + 'button{border:0;border-radius:10px;background:#00ffff;color:#000;font-size:20px;font-weight:700;padding:14px 16px}'
+    + '.wide{display:block;width:100%;margin-top:14px}'
+    + '.row{display:flex;gap:8px;margin-top:14px}'
+    + '.row button{flex:1}'
+    + '.ghost{background:transparent;color:#9ad;font-size:16px}'
+    + '.card{background:#1c1c1c;border-radius:12px;padding:14px;margin-top:12px}'
+    + '.card h2{font-size:20px;margin:0 0 6px}'
+    + '.wait{color:#fff2cc}.took{color:#00ffff}.done{color:#9f9}'
+    + '#status{min-height:1.3em}'
+    + '</style></head><body><main>'
+    + '<h1>Робота</h1><p id="who"></p><div id="screen"></div><p id="status"></p>'
+    + '</main><script>'
+    + 'var KEY="workerPhone";'
+    + 'var screen=document.getElementById("screen");'
+    + 'var status=document.getElementById("status");'
+    + 'var who=document.getElementById("who");'
+    + 'function digits(value){return String(value||"").replace(/\\D/g,"");}'
+    + 'function maskPhone(value){'
+    + 'var d=digits(value);'
+    + 'if(d.indexOf("380")===0)d=d.slice(3);'
+    + 'else if(d.charAt(0)==="0")d=d.slice(1);'
+    + 'd=d.slice(0,9);'
+    + 'var out="+380";'
+    + 'if(d.length)out+=" "+d.slice(0,2);'
+    + 'if(d.length>2)out+=" "+d.slice(2,5);'
+    + 'if(d.length>5)out+=" "+d.slice(5,7);'
+    + 'if(d.length>7)out+=" "+d.slice(7,9);'
+    + 'return out;}'
+    + 'function say(text){status.textContent=text||"";}'
+    + 'function showLogin(){'
+    + 'who.textContent="Вхід за номером телефона";'
+    + 'screen.innerHTML="<label for=phone>Номер</label><input id=phone inputmode=tel autocomplete=tel placeholder=\\"+380 00 000 00 00\\"><button id=enter class=wide type=button>Увійти</button>";'
+    + 'var input=document.getElementById("phone");'
+    + 'input.value="+380";'
+    + 'input.addEventListener("input",function(){var next=maskPhone(input.value);if(input.value!==next)input.value=next;});'
+    + 'document.getElementById("enter").onclick=function(){'
+    + 'var phone=maskPhone(input.value);'
+    + 'if(digits(phone).length!==12){say("Введіть номер повністю: +380 00 000 00 00");return;}'
+    + 'localStorage.setItem(KEY,phone);loadTasks();};}'
+    + 'function showTasks(data){'
+    + 'who.textContent=data.person+" · "+data.worker;'
+    + 'var html="<div class=row><button id=refresh type=button>Оновити</button><button id=exit class=ghost type=button>Вийти</button></div>";'
+    + 'if(!data.tasks.length)html+="<p>Завдань поки немає.</p>";'
+    + 'data.tasks.forEach(function(task){'
+    + 'var state=task.action.toLowerCase();'
+    + 'var label=state==="зробив"?"Зробив":(state==="взяв"||state==="обрати"?"Взяв":"Чекає");'
+    + 'var cls=label==="Зробив"?"done":(label==="Взяв"?"took":"wait");'
+    + 'html+="<article class=card><h2>"+escapeHtml(task.name)+"</h2>";'
+    + 'html+="<p>Кількість: "+escapeHtml(task.qty||"—")+"</p>";'
+    + 'if(task.date)html+="<p>Дата: "+escapeHtml(task.date)+"</p>";'
+    + 'html+="<p class="+cls+">"+label+(task.start?" · початок "+escapeHtml(task.start):"")+"</p>";'
+    + 'if(label==="Чекає")html+="<button class=wide type=button data-row=\\""+task.row+"\\">Взяти</button>";'
+    + 'html+="</article>";});'
+    + 'screen.innerHTML=html;'
+    + 'document.getElementById("refresh").onclick=loadTasks;'
+    + 'document.getElementById("exit").onclick=function(){localStorage.removeItem(KEY);say("");showLogin();};'
+    + 'var buttons=screen.querySelectorAll("button[data-row]");'
+    + 'for(var i=0;i<buttons.length;i++)buttons[i].onclick=function(){take(this.getAttribute("data-row"));};}'
+    + 'function escapeHtml(value){return String(value==null?"":value).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");}'
+    + 'function loadTasks(){'
+    + 'var phone=localStorage.getItem(KEY)||"";'
+    + 'if(digits(phone).length!==12){showLogin();return;}'
+    + 'say("Оновлюю...");'
+    + 'google.script.run.withSuccessHandler(function(data){'
+    + 'if(!data||!data.ok){say(data&&data.message?data.message:"Не вдалося прочитати завдання.");showLogin();return;}'
+    + 'say("");showTasks(data);'
+    + '}).withFailureHandler(function(err){say(err&&err.message?err.message:"Немає зв’язку з таблицею.");}).listMyTasks(phone);}'
+    + 'function take(row){'
+    + 'var phone=localStorage.getItem(KEY)||"";'
+    + 'say("Записую в таблицю...");'
+    + 'google.script.run.withSuccessHandler(function(data){'
+    + 'say(data&&data.message?data.message:"");loadTasks();'
+    + '}).withFailureHandler(function(err){say(err&&err.message?err.message:"Не вдалося записати.");}).takeMyTask(phone,Number(row));}'
+    + 'if(digits(localStorage.getItem(KEY)||"").length===12)loadTasks();else showLogin();'
+    + '</script></body></html>';
+  return HtmlService.createHtmlOutput(html).setTitle("Робота");
 }

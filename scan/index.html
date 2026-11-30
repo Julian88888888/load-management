@@ -2,69 +2,14 @@
 <html lang="uk">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>Сканер</title>
-  <style>
-    body { margin: 0; font-family: sans-serif; background: #111; color: #fff; }
-    main { max-width: 520px; margin: 0 auto; padding: 20px 16px 40px; }
-    h1 { font-size: 28px; margin: 0 0 8px; }
-    p { font-size: 18px; line-height: 1.4; color: #ddd; }
-    button { display: block; width: 100%; box-sizing: border-box; margin-top: 14px; padding: 16px; border: 0; border-radius: 10px; background: #00ffff; color: #000; font-size: 22px; font-weight: 700; }
-    #reader { margin-top: 16px; border-radius: 12px; overflow: hidden; }
-    #status { min-height: 1.4em; }
-  </style>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="refresh" content="0;url=https://script.google.com/macros/s/AKfycbz0-0DpqHhNtRyBxETwXcP4QpLoSkH7M4DCB7rOYvoBtYN7-PMdTAbQIPkj70BIeVs/exec">
+  <title>Робота</title>
 </head>
 <body>
-  <main>
-    <h1>Сканер</h1>
-    <p>Наведіть камеру на код деталі. Таблиця поставить «Взяв» тому, чия зараз черга. Однаковий код із різним часом — це різні деталі.</p>
-    <button id="scan" type="button">Сканувати</button>
-    <p id="status"></p>
-    <div id="reader"></div>
-  </main>
-  <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+  <p><a href="https://script.google.com/macros/s/AKfycbz0-0DpqHhNtRyBxETwXcP4QpLoSkH7M4DCB7rOYvoBtYN7-PMdTAbQIPkj70BIeVs/exec">Відкрити сторінку</a></p>
   <script>
-    var SCRIPT_URL = "https://script.google.com/macros/s/AKfycbz0-0DpqHhNtRyBxETwXcP4QpLoSkH7M4DCB7rOYvoBtYN7-PMdTAbQIPkj70BIeVs/exec";
-    var status = document.getElementById("status");
-    var scanner = null;
-    var sent = false;
-
-    function scriptStartUrl(code) {
-      var back = location.href.split("?")[0];
-      return SCRIPT_URL
-        + "?code=" + encodeURIComponent(code)
-        + "&action=start"
-        + "&back=" + encodeURIComponent(back);
-    }
-
-    function go(code) {
-      location.href = scriptStartUrl(code);
-    }
-
-    function startCamera() {
-      if (typeof Html5Qrcode === "undefined") {
-        status.textContent = "Сканер не завантажився. Перевірте інтернет і відкрийте сторінку знову.";
-        return;
-      }
-      sent = false;
-      status.textContent = "Наведіть камеру на код.";
-      if (!scanner) scanner = new Html5Qrcode("reader");
-      scanner.start(
-        { facingMode: "environment" },
-        { fps: 8, qrbox: 240 },
-        function(text) {
-          if (sent) return;
-          sent = true;
-          status.textContent = "Код прочитано. Передаю в таблицю…";
-          scanner.stop().catch(function() {}).then(function() { go(text); });
-        },
-        function() {}
-      ).catch(function() {
-        status.textContent = "Камера не відкрилась. Дозвольте доступ до камери в браузері.";
-      });
-    }
-
-    document.getElementById("scan").addEventListener("click", startCamera);
+    location.replace("https://script.google.com/macros/s/AKfycbz0-0DpqHhNtRyBxETwXcP4QpLoSkH7M4DCB7rOYvoBtYN7-PMdTAbQIPkj70BIeVs/exec");
   </script>
 </body>
 </html>
