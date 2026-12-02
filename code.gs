@@ -92,6 +92,7 @@ function roundMinutes_(value) {
     .addItem('Вирівняти аркуші виконавців', 'alignWorkerSheets')
       .addItem('Поставити вибір «Обрати / Зробив»', 'applyStatusDropdowns')
       .addItem('Оновити аркуш «Зараз»', 'refreshWhoIsWorking')
+      .addItem('Аркуш «Відпустки»', 'buildAbsenceSheet')
     .addSeparator()
     .addItem('Оновити аркуш «Меню»', 'buildNavigationSheet')
       .addToUi();
@@ -227,6 +228,7 @@ function buildNavigationSheet() {
     }
   
     applyStatusChoice_(e);
+    applyMadeCount_(e);
   }
   
   /**
@@ -286,6 +288,7 @@ const taskDataRaw = taskSheet.getRange(4, 1, height, 7).getValues();
 const taskBgColors = taskSheet.getRange(4, 1, height, 1).getBackgrounds();
 const now = new Date();
 const timeZone = ss.getSpreadsheetTimeZone();
+markAbsences_(ss, workerState, now, timeZone);
 const timestamp = Utilities.formatDate(now, timeZone, "dd.MM.yyyy HH:mm");
 const takenTimes = {};
 for (var timeIndex = 0; timeIndex < taskDataRaw.length; timeIndex++) {
@@ -360,6 +363,7 @@ applyTaskRowResults_(taskSheet, plans.map(function(plan) {
 plans.forEach(function(plan) {
   if (plan.ok && plan.time) taskSheet.getRange(plan.row, 7).setValue(plan.time);
 });
+if (!writeError) strikeIssuedCutters_(taskSheet, plans);
 
 const missingSheets = [];
 Object.keys(workerState).forEach(function(name) {
@@ -380,6 +384,11 @@ if (!writeError) {
 }
 
 let message = "Обробка завершена!\n• Розподілено позицій: " + assignedCount;
+var awayToday = [];
+Object.keys(workerState).forEach(function(name) {
+  if (workerState[name].absent) awayToday.push(name + " (" + workerState[name].absent.toLowerCase() + ")");
+});
+if (awayToday.length) message += "\n\nСьогодні без нової роботи:\n• " + awayToday.join("\n• ");
 if (missingSheets.length) message += "\n\n⚠️ Не знайдено аркуші для робітників:\n• " + missingSheets.join("\n• ");
 if (missingParts.length) message += "\n\nНе вдалося розподілити повністю:\n• " + uniqueTexts_(missingParts).join("\n• ");
 if (writeError) message += "\n\nЗапис на аркуші перервано. Ці рядки лишились рожевими.\nПеред повтором перевірте, чи не з'явились жовті рядки.\n" + writeError;
@@ -718,6 +727,195 @@ catalogData.forEach(function(row) {
 return partsCatalog;
 }
 
+function absenceSheet_(ss) {
+  var sheets = ss.getSheets();
+  for (var i = 0; i < sheets.length; i++) {
+    var key = sheets[i].getName().toLowerCase().replace(/\s+/g, "");
+    if (key.indexOf("відпустк") === 0) return sheets[i];
+  }
+  return null;
+}
+
+function buildAbsenceSheet() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var ui = SpreadsheetApp.getUi();
+  var level = ss.getSheetByName("Рівень");
+  if (!level) {
+    ui.alert("Аркуш «Рівень» не знайдено.");
+    return;
+  }
+  var people = loadWorkers_(level).workers.filter(function(worker) {
+    return !isWorkerCncMachine(worker.name, worker.specs);
+  });
+  var sheet = absenceSheet_(ss);
+  if (!sheet) sheet = ss.insertSheet("Відпустки");
+
+  var headG = String(sheet.getRange(1, 7).getValue() || "").toLowerCase();
+  var headH = String(sheet.getRange(1, 8).getValue() || "").toLowerCase();
+  var headerReady = headG.indexOf("відпуст") !== -1 || headH.indexOf("лікар") !== -1;
+  if (!headerReady) {
+    var title = String(sheet.getRange(1, 1).getValue() || "").toLowerCase().replace(/['’\s]/g, "");
+    var looksLikeHeader = title === "імя" || title === "имя" || title === "працівник" || title === "прізвище" || title === "фио";
+    if (String(sheet.getRange(1, 1).getValue() || "").trim() && !looksLikeHeader) sheet.insertRowBefore(1);
+  }
+
+  sheet.getRange(1, 1).setValue("Ім'я");
+  sheet.getRange(1, 7).setValue("Відпустка");
+  sheet.getRange(1, 8).setValue("Лікарняний");
+  sheet.getRange(1, 1, 1, 8).setFontWeight("bold").setFontColor("#000000").setBackground("#fff2cc");
+  sheet.getRange(1, 7).setNote("Період: 02.12.2026-20.12.2026. Кілька відпусток пишіть у цій самій клітинці через кому.");
+  sheet.getRange(1, 8).setNote("Період: 02.12.2026-06.12.2026. Другий і наступний лікарняний дописуйте в цю саму клітинку через кому.");
+  sheet.setFrozenRows(1);
+  sheet.setColumnWidth(1, 180);
+  sheet.setColumnWidth(7, 420);
+  sheet.setColumnWidth(8, 420);
+  sheet.getRange("G:H").setNumberFormat("@").setWrap(true);
+
+  var existing = {};
+  var last = sheet.getLastRow();
+  if (last >= 2) {
+    var have = sheet.getRange(2, 1, last - 1, 1).getValues();
+    for (var i = 0; i < have.length; i++) {
+      var key = String(have[i][0] || "").replace(/\s+/g, " ").trim().toLowerCase();
+      if (key) existing[key] = true;
+    }
+  }
+  var add = [];
+  people.forEach(function(worker) {
+    var key = worker.name.replace(/\s+/g, " ").trim().toLowerCase();
+    if (!key || existing[key]) return;
+    add.push([worker.name]);
+    existing[key] = true;
+  });
+  if (add.length) sheet.getRange(Math.max(sheet.getLastRow(), 1) + 1, 1, add.length, 1).setValues(add);
+  sheet.activate();
+  ui.alert("Аркуш «" + sheet.getName() + "» готовий.\n\nG — відпустка, H — лікарняний.\nПеріод: 02.12.2026-20.12.2026.\nДругий термін дописуйте в ту саму клітинку через кому.");
+}
+
+function markAbsences_(ss, workerState, now, timeZone) {
+  var sheet = absenceSheet_(ss);
+  if (!sheet || sheet.getLastRow() < 1) return;
+  var names = Object.keys(workerState);
+  var today = Utilities.formatDate(now, timeZone, "yyyy-MM-dd");
+  var year = absenceYear_(sheet.getName(), now, timeZone);
+  var last = sheet.getLastRow();
+  var width = Math.max(sheet.getLastColumn(), 8);
+  var values = sheet.getRange(1, 1, last, width).getValues();
+  var start = 0;
+  var headB = String(values[0][1] || "").toLowerCase();
+  var headG = String(values[0][6] || "").toLowerCase();
+  var headH = String(values[0][7] || "").toLowerCase();
+  if (headB.indexOf("піб") !== -1 || headB.indexOf("праців") !== -1 || headG.indexOf("відпуст") !== -1 || headG.indexOf("термін") !== -1 || headH.indexOf("лікар") !== -1) start = 1;
+  for (var i = start; i < values.length; i++) {
+    var name = "";
+    var limit = Math.min(6, values[i].length);
+    for (var c = 0; c < limit && !name; c++) name = matchWorkerName_(values[i][c], names);
+    if (!name || !workerState[name]) continue;
+    if (isWorkerCncMachine(name, workerState[name].specs)) continue;
+    var sick = periodContainsDay_(values[i][7], today, timeZone);
+    var vacation = periodContainsDay_(values[i][6], today, timeZone)
+      || monthCoversDay_(values[i][2], values[i][3], year, today)
+      || monthCoversDay_(values[i][4], values[i][5], year, today);
+    if (sick) workerState[name].absent = "Лікарняний";
+    else if (vacation) workerState[name].absent = "Відпустка";
+  }
+}
+
+var ABSENCE_MONTHS_ = {
+  "січень": 1, "лютий": 2, "березень": 3, "квітень": 4, "травень": 5, "червень": 6,
+  "липень": 7, "серпень": 8, "вересень": 9, "жовтень": 10, "листопад": 11, "грудень": 12
+};
+
+function matchWorkerName_(value, workerNames) {
+  var text = String(value || "").replace(/\s+/g, " ").trim().toLowerCase();
+  if (!text) return "";
+  var exact = "";
+  var best = "";
+  var bestLength = 0;
+  for (var i = 0; i < workerNames.length; i++) {
+    var name = String(workerNames[i] || "").replace(/\s+/g, " ").trim();
+    var key = name.toLowerCase();
+    if (!key) continue;
+    if (text === key) exact = name;
+    if (text === key || text.indexOf(key + " ") === 0) {
+      if (key.length > bestLength) {
+        best = name;
+        bestLength = key.length;
+      }
+    }
+  }
+  return exact || best;
+}
+
+function absenceYear_(sheetName, now, timeZone) {
+  var found = String(sheetName || "").match(/20\d{2}/);
+  if (found) return Number(found[0]);
+  return Number(Utilities.formatDate(now, timeZone, "yyyy"));
+}
+
+function monthPeriod_(monthText, days, year) {
+  var month = ABSENCE_MONTHS_[String(monthText || "").trim().toLowerCase()];
+  var count = Number(String(days == null ? "" : days).replace(",", "."));
+  if (!month || !(count > 0) || !year) return null;
+  var last = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  var endDay = Math.min(Math.floor(count), last);
+  var monthTextKey = month < 10 ? "0" + month : String(month);
+  var dayText = endDay < 10 ? "0" + endDay : String(endDay);
+  return { from: year + "-" + monthTextKey + "-01", to: year + "-" + monthTextKey + "-" + dayText };
+}
+
+function monthCoversDay_(monthText, days, year, todayKey) {
+  var period = monthPeriod_(monthText, days, year);
+  return !!(period && todayKey >= period.from && todayKey <= period.to);
+}
+
+function dayKeyFromParts_(dd, mm, yyyy) {
+  var d = String(dd);
+  var m = String(mm);
+  if (d.length < 2) d = "0" + d;
+  if (m.length < 2) m = "0" + m;
+  return yyyy + "-" + m + "-" + d;
+}
+
+function periodContainsDay_(value, todayKey, timeZone) {
+  if (value instanceof Date && !isNaN(value.getTime())) {
+    return Utilities.formatDate(value, timeZone, "yyyy-MM-dd") === todayKey;
+  }
+  var text = String(value || "").trim();
+  if (!text) return false;
+  var parts = text.split(/[,;\n]+/);
+  for (var i = 0; i < parts.length; i++) {
+    var piece = parts[i].trim();
+    if (!piece) continue;
+    var range = piece.match(/(\d{1,2})\.(\d{1,2})\.(\d{4})\s*[-–—]\s*(\d{1,2})\.(\d{1,2})\.(\d{4})/);
+    if (range) {
+      var from = dayKeyFromParts_(range[1], range[2], range[3]);
+      var to = dayKeyFromParts_(range[4], range[5], range[6]);
+      if (from > to) {
+        var swap = from;
+        from = to;
+        to = swap;
+      }
+      if (todayKey >= from && todayKey <= to) return true;
+      continue;
+    }
+    var one = piece.match(/(\d{1,2})\.(\d{1,2})\.(\d{4})/);
+    if (one && dayKeyFromParts_(one[1], one[2], one[3]) === todayKey) return true;
+  }
+  return false;
+}
+
+function absentForSpec_(workerState, specClean) {
+  var notes = [];
+  Object.keys(workerState).forEach(function(name) {
+    var worker = workerState[name];
+    if (!worker.absent || worker.specs.indexOf(specClean) === -1) return;
+    var note = worker.absent + ": " + name;
+    if (notes.indexOf(note) === -1) notes.push(note);
+  });
+  return notes;
+}
+
 function loadWorkerState_(ss, workers) {
 const sheetsByName = {};
 ss.getSheets().forEach(function(sheet) {
@@ -775,6 +973,7 @@ const unassignedSpecs = [];
 const missingParts = [];
 const assignedSpecsForDetail = {};
 const steps = [];
+const absenceNotes = [];
 let previousWorker = null;
 
 operations.forEach(function(op, i) {
@@ -806,7 +1005,15 @@ operations.forEach(function(op, i) {
   if (!chosenWorker) {
     allOpsAssigned = false;
     unassignedSpecs.push(op.spec);
-    missingParts.push(detailName + " (операція '" + op.spec + "')");
+    var away = absentForSpec_(workerState, specClean);
+    if (away.length) {
+      away.forEach(function(note) {
+        if (absenceNotes.indexOf(note) === -1) absenceNotes.push(note);
+      });
+      missingParts.push(detailName + " (" + away.join(", ") + ", операція '" + op.spec + "')");
+    } else {
+      missingParts.push(detailName + " (операція '" + op.spec + "')");
+    }
     return;
   }
 
@@ -829,6 +1036,9 @@ if (!allOpsAssigned) {
   let dValue = assignedExecutors.join(", ");
   if (unassignedSpecs.length) {
     dValue += (dValue ? " " : "") + "[Нерозподілено: " + unassignedSpecs.join(", ") + "]";
+  }
+  if (absenceNotes.length) {
+    dValue += (dValue ? " " : "") + "[" + absenceNotes.join(", ") + "]";
   }
   return {
     ok: false,
@@ -861,7 +1071,7 @@ return {
 function listCandidates_(workerState, ctx) {
 return Object.keys(workerState).filter(function(name) {
   const worker = workerState[name];
-  if (!worker.hasSheet) return false;
+  if (!worker.hasSheet || worker.absent) return false;
 
   const nameClean = name.trim().toLowerCase();
   const workerSpecs = worker.specs;
@@ -946,16 +1156,23 @@ function isUrgentMark_(value) {
   return text === "так" || text === "true" || text === "терміново" || text === "срочно" || text === "срочная";
 }
 
+function isCutterName_(name) {
+  var text = String(name || "").toLowerCase();
+  return text.indexOf("різальник") !== -1 || text.indexOf("резальщик") !== -1;
+}
+
 function writeWorkerRows_(plans, workerState) {
 const buckets = {};
 plans.forEach(function(plan) {
   if (!plan.ok) return;
   plan.workerNames.forEach(function(workerName, index) {
     if (!buckets[workerName]) buckets[workerName] = [];
+    var cutter = isCutterName_(workerName);
     buckets[workerName].push({
       values: plan.rowsByWorker[workerName],
-      color: plan.urgent && index === 0 ? COLOR_ROW_URGENT : COLOR_ROW_NEW,
-      time: plan.time || ""
+      color: cutter ? "#00ff00" : (plan.urgent && index === 0 ? COLOR_ROW_URGENT : COLOR_ROW_NEW),
+      time: plan.time || "",
+      done: cutter
     });
   });
 });
@@ -976,10 +1193,57 @@ Object.keys(buckets).forEach(function(workerName) {
   worker.sheet.getRange(nextRow, 5, rows.length, 1).setDataValidation(
     SpreadsheetApp.newDataValidation().requireValueInList(["Взяв"], true).setAllowInvalid(true).build()
   );
+  var doneRule = SpreadsheetApp.newDataValidation().requireValueInList(["Зробив"], true).setAllowInvalid(false).build();
+  var wroteDone = false;
+  rows.forEach(function(row, index) {
+    if (!row.done) return;
+    wroteDone = true;
+    var line = nextRow + index;
+    var qty = row.values[1];
+    var actionCell = worker.sheet.getRange(line, 5);
+    actionCell.setValue("Зробив").setBackground("#00ff00").setFontSize(10).setFontColor("#000000").setDataValidation(doneRule);
+    worker.sheet.getRange(line, 9).setValue(qty);
+    worker.sheet.getRange(line, 10).setValue(0);
+  });
+  if (wroteDone) {
+    if (!String(worker.sheet.getRange(1, 9).getValue() || "").trim()) {
+      worker.sheet.getRange(1, 9).setValue("Зроблено").setFontWeight("bold").setFontColor("#000000");
+    }
+    if (!String(worker.sheet.getRange(1, 10).getValue() || "").trim()) {
+      worker.sheet.getRange(1, 10).setValue("Залишилось").setFontWeight("bold").setFontColor("#000000");
+    }
+  }
   sortWorkerSheetByColor_(worker.sheet);
   count += rows.length;
 });
 return count;
+}
+
+function strikeIssuedCutters_(taskSheet, plans) {
+  plans.forEach(function(plan) {
+    if (!plan.ok || !plan.row) return;
+    var cutter = "";
+    for (var i = 0; i < plan.workerNames.length; i++) {
+      if (isCutterName_(plan.workerNames[i])) {
+        cutter = plan.workerNames[i];
+        break;
+      }
+    }
+    if (!cutter) return;
+    var cell = taskSheet.getRange(plan.row, 4);
+    var rich = cell.getRichTextValue();
+    var text = rich && rich.getText ? rich.getText() : "";
+    if (!text) text = String(cell.getValue() || "");
+    if (!text || !chainHasWorker_(text, cutter)) return;
+    if (!rich || !rich.getText()) rich = SpreadsheetApp.newRichTextValue().setText(text).build();
+    var token = findUnstruckToken_(rich, cutter);
+    if (!token) return;
+    var updated = applyStrikethrough_(rich, token.start, token.end);
+    cell.setRichTextValue(updated);
+    var nextName = nextWorkerAfter_(updated, token);
+    if (nextName) highlightNextWorkerDetail_(nextName, plan.detailName, plan.quantity, !!plan.urgent, plan.time);
+    if (chainLastWorkerStruck_(updated)) taskSheet.getRange(plan.row, 1, 1, 5).setBackground("#b6d7a8");
+  });
 }
 
 function applyTaskRowResults_(taskSheet, updates) {
@@ -1513,16 +1777,24 @@ return;
       var token = findUnstruckToken_(rich, worker);
       if (!token) continue;
   
-      var item = { row: i + 4, rich: rich, token: token };
+      var rowQty = Number(qtys[i][0]);
+      var item = { row: i + 4, rich: rich, token: token, qty: rowQty };
       var rowTime = normalizeDetailTime_(times[i][0]);
       if (wantTime && rowTime === wantTime) timed.push(item);
-      var rowQty = Number(qtys[i][0]);
       if (qtyNum !== null && !isNaN(qtyNum) && !isNaN(rowQty) && rowQty === qtyNum) exact.push(item);
       else loose.push(item);
     }
   
     // Однаковий рядок береться за часом із колонки «Час».
-    var hit = timed.length ? timed[timed.length - 1] : (exact.length ? exact[exact.length - 1] : (loose.length === 1 ? loose[0] : null));
+    var pool = timed.length ? timed : (exact.length ? exact : (loose.length === 1 ? loose : []));
+    if (timed.length && qtyNum !== null && !isNaN(qtyNum)) {
+      var sameQty = [];
+      for (var q = 0; q < timed.length; q++) {
+        if (Math.abs(timed[q].qty - qtyNum) <= 0.0001) sameQty.push(timed[q]);
+      }
+      if (sameQty.length) pool = sameQty;
+    }
+    var hit = pool.length ? pool[pool.length - 1] : null;
     if (!hit) return;
   
     var updated = applyStrikethrough_(hit.rich, hit.token.start, hit.token.end);
@@ -2308,7 +2580,8 @@ function tasksForAccess_(access, sheet) {
         left: left,
         date: formatTaskStamp_(values[i][3], zone),
         action: action,
-        start: formatTaskStamp_(values[i][5], zone)
+        start: formatTaskStamp_(values[i][5], zone),
+        urgent: taskIsUrgent_(turns, name, values[i][1], notes[i][0], colors[i][0])
       });
     }
   }
@@ -2712,15 +2985,8 @@ function reportMade(phone, row, count) {
       outcome = { ok: true, message: hand + "Зроблено все: " + nowMade + "." };
     } else {
     closePartialOnSheet_(sheet, line, add, qty);
-    var nameCell = sheet.getRange(line, 1);
-    var actionCell = sheet.getRange(line, 5);
-    actionCell.clearContent();
-    actionCell.setBackground("#fff2cc");
-    actionCell.setFontSize(10);
-    actionCell.setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(["Взяв"], true).setAllowInvalid(false).build());
-    nameCell.setBackground("#fff2cc");
-    startCell.clearContent();
-    endCell.clearContent();
+    splitTaskRemainder_(sheet, line, nowMade, qty - nowMade);
+    resetRemainderRow_(sheet, line);
     sortWorkerSheetByColor_(sheet);
     outcome = { ok: true, message: hand + "Зроблено " + nowMade + ". Залишилось " + (qty - nowMade) + ". Їх можна взяти знову." };
     }
@@ -2760,6 +3026,245 @@ function closePartialOnSheet_(sheet, line, add, qty) {
   sheet.getRange(line, 10).setValue(leftQty);
 }
 
+/**
+ * На аркуші виконавця в «Зроблено» вписана частина кількості.
+ * Зроблені штуки стають зеленим рядком угорі, решта лишається в робочому рядку.
+ */
+function applyMadeCount_(e) {
+  if (!e || !e.range) return;
+  var range = e.range;
+  if (range.getNumRows() !== 1 || range.getNumColumns() !== 1) return;
+  if (range.getColumn() !== 9 || range.getRow() < 3) return;
+  var sheet = range.getSheet();
+  if (!isWorkerTaskSheet_(sheet)) return;
+  var header = String(sheet.getRange(1, 9).getValue() || "").trim().toLowerCase();
+  if (header && header !== "зроблено") return;
+
+  var line = range.getRow();
+  var action = String(sheet.getRange(line, 5).getValue() || "").trim().toLowerCase();
+  if (action === "зробив") return;
+  var typed = Number(String(e.value == null ? "" : e.value).replace(/\s/g, "").replace(",", "."));
+  if (!(typed > 0)) return;
+  var qty = Number(sheet.getRange(line, 2).getValue());
+  if (!(qty > 0)) return;
+  if (typed - qty > 0.0001) {
+    range.setValue(e.oldValue === undefined ? "" : e.oldValue);
+    SpreadsheetApp.getActiveSpreadsheet().toast("У рядку лише " + qty + ".", "Зроблено", 5);
+    return;
+  }
+  var startCell = sheet.getRange(line, 6);
+  if (!startCell.getValue()) {
+    range.setValue(e.oldValue === undefined ? "" : e.oldValue);
+    SpreadsheetApp.getActiveSpreadsheet().toast("Спочатку поставте «Взяв».", "Зроблено", 5);
+    return;
+  }
+  if (!header) sheet.getRange(1, 9).setValue("Зроблено").setFontWeight("bold").setFontColor("#000000");
+  if (!String(sheet.getRange(1, 10).getValue() || "").trim()) {
+    sheet.getRange(1, 10).setValue("Залишилось").setFontWeight("bold").setFontColor("#000000");
+  }
+
+  var endCell = sheet.getRange(line, 7);
+  var factCell = sheet.getRange(line, 8);
+  var dateTime = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "dd.MM.yyyy HH:mm:ss");
+  if (Math.abs(typed - qty) <= 0.0001) {
+    if (!endCell.getValue()) endCell.setValue(dateTime);
+    if (!factCell.getValue()) {
+      var fullMinutes = calculateDecimalMinutes(startCell.getValue(), endCell.getValue());
+      if (fullMinutes !== "" && fullMinutes !== null) factCell.setValue(fullMinutes);
+    }
+    sheet.getRange(line, 9).setValue(qty);
+    sheet.getRange(line, 10).setValue(0);
+    markWorkerDone_(sheet, line);
+    return;
+  }
+
+  if (!endCell.getValue()) endCell.setValue(dateTime);
+  if (!factCell.getValue()) {
+    var minutes = calculateDecimalMinutes(startCell.getValue(), endCell.getValue());
+    if (minutes !== "" && minutes !== null) factCell.setValue(minutes);
+  }
+  var note = String(sheet.getRange(line, 1).getNote() || "").trim();
+  var parentTime = parentDetailTime_(note);
+  if ((parentTime && note !== parentTime) || typed + 0.0001 < qty) releasePartialToNext_(sheet, line, typed);
+  closePartialOnSheet_(sheet, line, typed, qty);
+  splitTaskRemainder_(sheet, line, typed, qty - typed);
+  resetRemainderRow_(sheet, line);
+  sortWorkerSheetByColor_(sheet);
+}
+
+function chainOpenFromWorker_(rich, workerName) {
+  if (!rich || !rich.getText()) return rich;
+  var text = rich.getText();
+  var tokens = chainTokens_(text);
+  var want = String(workerName || "").trim().toLowerCase();
+  var openFrom = text.length;
+  for (var i = 0; i < tokens.length; i++) {
+    if (tokens[i].text.charAt(0) === "[") continue;
+    if (tokens[i].text.toLowerCase() !== want) continue;
+    openFrom = tokens[i].start;
+    break;
+  }
+  var builder = SpreadsheetApp.newRichTextValue().setText(text);
+  var strike = SpreadsheetApp.newTextStyle().setStrikethrough(true).build();
+  var runs = rich.getRuns();
+  for (var r = 0; r < runs.length; r++) {
+    var runStart = runs[r].getStartIndex();
+    var runEnd = runs[r].getEndIndex();
+    if (runStart >= runEnd || runStart >= openFrom) continue;
+    if (!runs[r].getTextStyle().isStrikethrough()) continue;
+    builder.setTextStyle(runStart, Math.min(runEnd, openFrom), strike);
+  }
+  return builder.build();
+}
+
+function strikeWorkerInChain_(rich, workerName) {
+  if (!rich || !rich.getText()) return rich;
+  var token = findUnstruckToken_(rich, workerName);
+  if (!token) return rich;
+  return applyStrikethrough_(rich, token.start, token.end);
+}
+
+function resetRemainderRow_(sheet, line) {
+  sheet.getRange(line, 1, 1, 5).setBackground(COLOR_ROW_NEW);
+  var actionCell = sheet.getRange(line, 5);
+  actionCell.clearContent();
+  actionCell.setFontSize(10);
+  actionCell.setFontColor("#000000");
+  actionCell.setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(["Взяв"], true).setAllowInvalid(false).build());
+  sheet.getRange(line, 6, 1, 3).clearContent();
+}
+
+function findTaskSplitRow_(taskSheet, clean, oldTime, openQty) {
+  var last = taskSheet.getLastRow();
+  if (last < 4) return 0;
+  var height = last - 3;
+  var names = taskSheet.getRange(4, 1, height, 1).getValues();
+  var qtys = taskSheet.getRange(4, 2, height, 1).getValues();
+  var times = taskSheet.getRange(4, 7, height, 1).getValues();
+  var exact = 0;
+  for (var i = 0; i < height; i++) {
+    if (cleanDetailName(names[i][0]) !== clean) continue;
+    var rowQty = Number(qtys[i][0]);
+    if (isNaN(rowQty) || Math.abs(rowQty - openQty) > 0.0001) continue;
+    var row = i + 4;
+    if (oldTime && normalizeDetailTime_(times[i][0]) === oldTime) return row;
+    exact = row;
+  }
+  return oldTime ? 0 : exact;
+}
+
+/**
+ * Часткова здача: на «Завдання» лишається зроблена кількість,
+ * а залишок стає окремим рядком із тим самим ланцюжком виконавців.
+ */
+function splitTaskRemainder_(sheet, line, madeQty, leftQty) {
+  madeQty = Number(madeQty);
+  leftQty = Number(leftQty);
+  if (!(madeQty > 0) || !(leftQty > 0.0001)) return;
+  var nameCell = sheet.getRange(line, 1);
+  var clean = cleanDetailName(nameCell.getValue());
+  var oldTime = parentDetailTime_(nameCell.getNote());
+  if (!clean) return;
+  var taskSheet = getSheetCaseInsensitive(SpreadsheetApp.getActiveSpreadsheet(), "Завдання");
+  if (!taskSheet) return;
+  var source = findTaskSplitRow_(taskSheet, clean, oldTime, madeQty + leftQty);
+  if (!source) return;
+
+  var width = 7;
+  var values = taskSheet.getRange(source, 1, 1, width).getValues();
+  var backgrounds = taskSheet.getRange(source, 1, 1, width).getBackgrounds();
+  var rich = taskSheet.getRange(source, 4).getRichTextValue();
+  var note = taskSheet.getRange(source, 1).getNote();
+  var validation = taskSheet.getRange(source, 6).getDataValidation();
+  taskSheet.getRange(source, 2).setValue(madeQty);
+
+  var taken = {};
+  var last = taskSheet.getLastRow();
+  if (last >= 4) {
+    var times = taskSheet.getRange(4, 7, last - 3, 1).getValues();
+    for (var t = 0; t < times.length; t++) {
+      var used = normalizeDetailTime_(times[t][0]);
+      if (used) taken[used] = true;
+    }
+  }
+  var newTime = nextDetailTime_(taken, Session.getScriptTimeZone());
+  taskSheet.insertRowAfter(source);
+  var dest = source + 1;
+  values[0][1] = leftQty;
+  values[0][6] = newTime;
+  taskSheet.getRange(dest, 1, 1, width).setValues(values);
+  taskSheet.getRange(dest, 1, 1, width).setBackgrounds(backgrounds);
+  var openChain = chainOpenFromWorker_(rich, sheet.getName());
+  if (openChain && openChain.getText()) taskSheet.getRange(dest, 4).setRichTextValue(openChain);
+  var struck = strikeWorkerInChain_(rich, sheet.getName());
+  if (struck && struck.getText()) {
+    taskSheet.getRange(source, 4).setRichTextValue(struck);
+    if (chainLastWorkerStruck_(struck)) taskSheet.getRange(source, 1, 1, 5).setBackground("#b6d7a8");
+  }
+  if (note) taskSheet.getRange(dest, 1).setNote(note);
+  if (validation) taskSheet.getRange(dest, 6).setDataValidation(validation);
+
+  nameCell.setNote(newTime);
+  if (oldTime) moveWaitingRemainder_(sheet, clean, oldTime, madeQty, leftQty, newTime);
+}
+
+function moveWaitingRemainder_(activeSheet, clean, oldTime, madeQty, leftQty, newTime) {
+  var sheets = SpreadsheetApp.getActiveSpreadsheet().getSheets();
+  for (var s = 0; s < sheets.length; s++) {
+    var worker = sheets[s];
+    if (!isWorkerTaskSheet_(worker)) continue;
+    var last = worker.getLastRow();
+    if (last < 3) continue;
+    var count = last - 2;
+    var names = worker.getRange(3, 1, count, 1).getValues();
+    var notes = worker.getRange(3, 1, count, 1).getNotes();
+    var qtys = worker.getRange(3, 2, count, 1).getValues();
+    var actions = worker.getRange(3, 5, count, 1).getValues();
+    var starts = worker.getRange(3, 6, count, 1).getValues();
+    var jobs = [];
+    for (var r = 0; r < count; r++) {
+      if (cleanDetailName(names[r][0]) !== clean) continue;
+      if (String(notes[r][0] || "").trim() !== oldTime) continue;
+      var act = String(actions[r][0] || "").trim().toLowerCase();
+      if (act === "взяв" || act === "обрати" || act === "зробив" || starts[r][0]) continue;
+      var rowQty = Number(qtys[r][0]);
+      if (Math.abs(rowQty - (madeQty + leftQty)) <= 0.0001) jobs.push({ row: r + 3, split: true });
+      else if (Math.abs(rowQty - leftQty) <= 0.0001) jobs.push({ row: r + 3, split: false });
+    }
+    if (!jobs.length) continue;
+    for (var j = jobs.length - 1; j >= 0; j--) {
+      if (jobs[j].split) splitWaitingWorkerRow_(worker, jobs[j].row, madeQty, leftQty, newTime, oldTime);
+      else worker.getRange(jobs[j].row, 1).setNote(newTime);
+    }
+    if (worker.getSheetId() !== activeSheet.getSheetId()) sortWorkerSheetByColor_(worker);
+  }
+}
+
+function splitWaitingWorkerRow_(sheet, row, madeQty, leftQty, newTime, oldTime) {
+  var full = madeQty + leftQty;
+  var load = Number(sheet.getRange(row, 3).getValue());
+  if (isNaN(load) || load < 0) load = 0;
+  var values = sheet.getRange(row, 1, 1, 4).getValues()[0];
+  var backgrounds = sheet.getRange(row, 1, 1, 4).getBackgrounds();
+  sheet.getRange(row, 2).setValue(leftQty);
+  sheet.getRange(row, 3).setValue(load && full ? roundMinutes_(load * (leftQty / full)) : "");
+  sheet.getRange(row, 1).setNote(newTime);
+  if (String(sheet.getRange(1, 10).getValue() || "").trim()) sheet.getRange(row, 10).setValue(leftQty);
+
+  var dest = Math.max(sheet.getLastRow() + 1, 3);
+  sheet.getRange(dest, 1, 1, 4).setValues([[
+    values[0],
+    madeQty,
+    load && full ? roundMinutes_(load * (madeQty / full)) : "",
+    values[3]
+  ]]);
+  sheet.getRange(dest, 1, 1, 4).setBackgrounds(backgrounds);
+  sheet.getRange(dest, 1).setNote(oldTime);
+  sheet.getRange(dest, 5).setDataValidation(
+    SpreadsheetApp.newDataValidation().requireValueInList(["Взяв"], true).setAllowInvalid(false).build()
+  );
+}
+
 function loadTaskTurns_() {
   var taskSheet = getSheetCaseInsensitive(SpreadsheetApp.getActiveSpreadsheet(), "Завдання");
   if (!taskSheet || taskSheet.getLastRow() < 4) return [];
@@ -2767,6 +3272,7 @@ function loadTaskTurns_() {
   var names = taskSheet.getRange(4, 1, height, 1).getValues();
   var qtys = taskSheet.getRange(4, 2, height, 1).getValues();
   var chains = taskSheet.getRange(4, 4, height, 1).getRichTextValues();
+  var flags = taskSheet.getRange(4, 6, height, 1).getValues();
   var times = taskSheet.getRange(4, 7, height, 1).getValues();
   var turns = [];
   for (var i = 0; i < names.length; i++) {
@@ -2774,10 +3280,24 @@ function loadTaskTurns_() {
       name: cleanDetailName(names[i][0]),
       qty: Number(qtys[i][0]),
       time: normalizeDetailTime_(times[i][0]),
-      current: String(currentChainWorker_(chains[i][0]) || "").trim().toLowerCase()
+      current: String(currentChainWorker_(chains[i][0]) || "").trim().toLowerCase(),
+      urgent: isUrgentMark_(flags[i][0])
     });
   }
   return turns;
+}
+
+function taskIsUrgent_(turns, detailLabel, qty, note, color) {
+  if (String(color || "").toLowerCase() === COLOR_ROW_URGENT) return true;
+  var clean = cleanDetailName(detailLabel);
+  var qtyNum = Number(qty);
+  var parent = parentDetailTime_(note);
+  for (var i = 0; i < turns.length; i++) {
+    if (!turns[i].urgent || turns[i].name !== clean) continue;
+    if (parent && turns[i].time === parent) return true;
+    if (!isNaN(qtyNum) && !isNaN(turns[i].qty) && Math.abs(turns[i].qty - qtyNum) <= 0.0001) return true;
+  }
+  return false;
 }
 
 function taskVisibleToWorker_(turns, workerName, detailLabel, qty, action, note, color) {
@@ -2975,6 +3495,8 @@ function workerAppPage_() {
     + '.row button{flex:1}'
     + '.ghost{background:#fff;color:#001329;font-size:16px;border:1px solid #d5d8de}'
     + '.card{background:#fff;border:1px solid #f0d4d4;border-radius:18px;padding:14px 14px 16px;margin-top:10px;box-shadow:0 1px 2px rgba(0,19,41,.06)}'
+    + '.urgent{border:3px solid #F90000;background:#ffe14a}'
+    + '.tag{display:block;margin:0 0 10px;padding:8px 10px;border-radius:12px;background:#F90000;color:#fff;font-size:18px;font-weight:800;text-align:center;letter-spacing:.08em}'
     + '.card h2{font-size:18px;line-height:1.3;margin:0;color:#001329;word-break:break-word}'
     + '.facts{display:flex;gap:8px;margin:10px 0 4px}'
     + '.facts div{flex:1;min-width:0;background:#f6f7f8;border-radius:12px;padding:8px 8px 9px}'
@@ -3029,7 +3551,33 @@ function workerAppPage_() {
     + 'if(d.length>7)out+=" "+d.slice(7,9);'
     + 'return out;}'
     + 'function say(text){status.textContent=text||"";}'
+    + 'function stopUrgentBlink(){if(window.urgentTimer){clearInterval(window.urgentTimer);window.urgentTimer=null;}}'
+    + 'function startUrgentBlink(){'
+    + 'stopUrgentBlink();'
+    + 'var nodes=screen.querySelectorAll(".urgent");'
+    + 'if(!nodes.length)return;'
+    + 'var on=false;'
+    + 'function paint(){'
+    + 'on=!on;'
+    + 'for(var i=0;i<nodes.length;i++){'
+    + 'var card=nodes[i];'
+    + 'card.style.background=on?"#F90000":"#ffe14a";'
+    + 'card.style.borderColor="#F90000";'
+    + 'var title=card.querySelector("h2");'
+    + 'if(title)title.style.color=on?"#fff":"#7a0000";'
+    + 'var bits=card.querySelectorAll("p");'
+    + 'for(var p=0;p<bits.length;p++)bits[p].style.color=on?"#fff":"#7a0000";'
+    + 'var boxes=card.querySelectorAll(".facts div");'
+    + 'for(var b=0;b<boxes.length;b++)boxes[b].style.background=on?"#c40000":"#fff3a8";'
+    + 'var nums=card.querySelectorAll(".facts b,.facts span");'
+    + 'for(var n=0;n<nums.length;n++)nums[n].style.color=on?"#fff":"#7a0000";'
+    + 'var tag=card.querySelector(".tag");'
+    + 'if(tag){tag.style.background=on?"#fff":"#F90000";tag.style.color=on?"#F90000":"#fff";}'
+    + '}}'
+    + 'paint();'
+    + 'window.urgentTimer=setInterval(paint,500);}'
     + 'function showLogin(){'
+    + 'stopUrgentBlink();'
     + 'who.textContent="Вхід за номером телефона";'
     + 'screen.innerHTML="<label for=phone>Номер</label><input id=phone inputmode=tel autocomplete=tel placeholder=\\"+380 00 000 00 00\\"><button id=enter class=wide type=button>Увійти</button>";'
     + 'var input=document.getElementById("phone");'
@@ -3044,7 +3592,10 @@ function workerAppPage_() {
     + 'var state=String(task.action||"").toLowerCase();'
     + 'var label=state==="зробив"?"Зробив":(state==="взяв"||state==="обрати"?"Взяв":"Чекає");'
     + 'var cls=label==="Зробив"?"done":(label==="Взяв"?"took":"wait");'
-    + 'var html="<article class=\\"card"+(label==="Зробив"?" quiet":"")+"\\"><h2>"+escapeHtml(task.name)+"</h2>";'
+    + 'var urgent=!!task.urgent&&label==="Чекає";'
+    + 'var html="<article class=\\"card"+(label==="Зробив"?" quiet":"")+(urgent?" urgent":"")+"\\">";'
+    + 'if(urgent)html+="<div class=tag>ТЕРМІНОВО</div>";'
+    + 'html+="<h2>"+escapeHtml(task.name)+"</h2>";'
     + 'html+="<div class=facts><div><span>Кількість</span><b>"+escapeHtml(task.qty||"—")+"</b></div>";'
     + 'if(Number(task.made)>0){'
     + 'html+="<div><span>Зроблено</span><b>"+escapeHtml(task.made)+"</b></div>";'
@@ -3060,6 +3611,7 @@ function workerAppPage_() {
     + 'html+="<button class=\\"wide ghost\\" type=button data-act=undo data-row="+task.row+">Відмінити</button>";}'
     + 'html+="</article>";return html;}'
     + 'function showLoad(data){'
+    + 'stopUrgentBlink();'
     + 'who.textContent=(data.person||"")+" · завантаженість";'
     + 'var html="<div class=row><button id=refresh type=button>Оновити</button><button id=exit class=ghost type=button>Вийти</button></div>";'
     + 'var loads=data.loads||[];'
@@ -3078,15 +3630,18 @@ function workerAppPage_() {
     + 'localStorage.removeItem(KEY);endWork();say("");showLogin();'
     + '}).withFailureHandler(function(err){unlock(button,"Вийти");say(err&&err.message?err.message:"Не вдалося позначити вихід.");}).leaveMyWork(phone);};}'
     + 'function showTasks(data){'
+    + 'stopUrgentBlink();'
     + 'who.textContent=data.person+" · "+data.worker;'
-    + 'var took=[],wait=[],done=[];'
+    + 'var urgent=[],took=[],wait=[],done=[];'
     + 'data.tasks.forEach(function(task){'
     + 'var state=String(task.action||"").toLowerCase();'
     + 'if(state==="зробив")done.push(task);'
     + 'else if(state==="взяв"||state==="обрати")took.push(task);'
+    + 'else if(task.urgent)urgent.push(task);'
     + 'else wait.push(task);});'
     + 'var html="<div class=row><button id=refresh type=button>Оновити</button><button id=exit class=ghost type=button>Вийти</button></div>";'
     + 'if(!data.tasks.length)html+="<p>Завдань поки немає.</p>";'
+    + 'if(urgent.length){html+="<h3 class=group>Терміново</h3>";urgent.forEach(function(task){html+=taskCard(task);});}'
     + 'if(took.length){html+="<h3 class=group>Взяв</h3>";took.forEach(function(task){html+=taskCard(task);});}'
     + 'if(wait.length){html+="<h3 class=group>Можна взяти</h3>";wait.forEach(function(task){html+=taskCard(task);});}'
     + 'if(done.length){'
@@ -3107,7 +3662,8 @@ function workerAppPage_() {
     + 'var fold=document.getElementById("showdone");'
     + 'if(fold)fold.onclick=function(){var box=document.getElementById("donelist");if(box.hidden){box.hidden=false;fold.textContent="Сховати зроблене";}else{box.hidden=true;fold.textContent="Зроблено: "+done.length;}};'
     + 'var buttons=screen.querySelectorAll("button[data-row]");'
-    + 'for(var i=0;i<buttons.length;i++)buttons[i].onclick=function(){if(busy)return;var row=this.getAttribute("data-row");var act=this.getAttribute("data-act");if(act==="all")report(row,this.getAttribute("data-left"),this);else if(act==="made")report(row,null,this);else if(act==="undo")undoTake(row,this);else if(act==="done")finish(row,this);else take(row,this);};}'
+    + 'for(var i=0;i<buttons.length;i++)buttons[i].onclick=function(){if(busy)return;var row=this.getAttribute("data-row");var act=this.getAttribute("data-act");if(act==="all")report(row,this.getAttribute("data-left"),this);else if(act==="made")report(row,null,this);else if(act==="undo")undoTake(row,this);else if(act==="done")finish(row,this);else take(row,this);};'
+    + 'startUrgentBlink();}'
     + 'function escapeHtml(value){return String(value==null?"":value).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");}'
     + 'function showAction(data, button, label){'
     + 'if(!data||data.ok===false){unlock(button,label);say(data&&data.message?data.message:"Не вдалося записати.");return;}'
