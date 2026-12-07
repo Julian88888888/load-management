@@ -83,10 +83,11 @@ function roundMinutes_(value) {
    */
   function onOpen() {
     ensureUrgentHeader_();
+    ensureTransferLists_();
     const ui = SpreadsheetApp.getUi();
     ui.createMenu('🚀 Автоматизація')
       .addItem('Розподілити завдання', 'distributeTasks')
-      .addItem('QR деталі', 'showDetailQr')
+      .addItem('Очистити тест', 'clearTestData')
       .addItem('Пошук по всіх аркушах', 'searchAcrossSheets')
       .addItem('Застосувати форматування', 'applyConditionalFormattingToAllSheets')
     .addItem('Вирівняти аркуші виконавців', 'alignWorkerSheets')
@@ -97,6 +98,75 @@ function roundMinutes_(value) {
     .addItem('Оновити аркуш «Меню»', 'buildNavigationSheet')
       .addToUi();
   }
+
+function clearTestData() {
+  var ui = SpreadsheetApp.getUi();
+  var answer = ui.alert(
+    "Очистити тест",
+    "Стерти тестові завдання, аркуші виконавців і «Зараз»?\n\nДоступ, Рівень, Довідник і формули діаграми лишаться.",
+    ui.ButtonSet.YES_NO
+  );
+  if (answer !== ui.Button.YES) return;
+
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  clearTaskTestRows_(ss.getSheetByName("Завдання"));
+  ss.getSheets().forEach(function(sheet) {
+    var key = sheet.getName().toLowerCase().trim();
+    if (isWorkerTaskSheet_(sheet)) clearWorkerTestRows_(sheet);
+    else if (key === "зараз") clearSheetBody_(sheet, 2, 4);
+    else if (key.indexOf("результати") === 0) clearSheetBody_(sheet, 2, Math.max(sheet.getLastColumn(), 1));
+  });
+  var scan = ss.getSheetByName("Скан");
+  if (scan) ss.deleteSheet(scan);
+  ss.toast("Тестові дані стерто. Можна вписувати нову деталь.", "Очистити тест", 8);
+}
+
+function clearTaskTestRows_(sheet) {
+  if (!sheet) return;
+  var last = sheet.getLastRow();
+  if (last >= 4) {
+    var range = sheet.getRange(4, 1, last - 3, 7);
+    range.clearContent();
+    range.clearNote();
+    range.setBackground("#ffffff");
+    range.setFontLine("none");
+    range.setFontColor("#000000");
+    range.setFontWeight("normal");
+  }
+  ensureUrgentCheckboxes_(sheet);
+  ensureTimeHeader_(sheet);
+}
+
+function clearWorkerTestRows_(sheet) {
+  var last = Math.max(sheet.getLastRow(), 3);
+  var height = Math.max(last - 2, 1);
+  var width = Math.max(sheet.getLastColumn(), 10);
+  var range = sheet.getRange(3, 1, height, width);
+  range.clearContent();
+  range.clearNote();
+  range.setBackground("#ffffff");
+  range.setFontLine("none");
+  range.setFontColor("#000000");
+  range.setFontWeight("normal");
+  var rule = SpreadsheetApp.newDataValidation()
+    .requireValueInList(["Взяв", "Зробив"], true)
+    .setAllowInvalid(true)
+    .build();
+  sheet.getRange(3, 5, Math.max(sheet.getMaxRows() - 2, height), 1).setDataValidation(rule);
+  sheet.getRange(3, TRANSFER_COL, Math.max(sheet.getMaxRows() - 2, height), 1).clearDataValidations();
+}
+
+function clearSheetBody_(sheet, startRow, columns) {
+  if (!sheet) return;
+  var last = sheet.getLastRow();
+  if (last < startRow) return;
+  var range = sheet.getRange(startRow, 1, last - startRow + 1, columns);
+  range.clearContent();
+  range.setBackground("#ffffff");
+  range.setFontLine("none");
+  range.setFontColor("#000000");
+  range.setFontWeight("normal");
+}
 
 function ensureUrgentHeader_() {
   var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName("Завдання");
@@ -229,6 +299,7 @@ function buildNavigationSheet() {
   
     applyStatusChoice_(e);
     applyMadeCount_(e);
+    applyTransferChoice_(e);
   }
   
   /**
@@ -1178,6 +1249,7 @@ plans.forEach(function(plan) {
 });
 
 let count = 0;
+var transferPeople = transferDirectory_();
 Object.keys(buckets).forEach(function(workerName) {
   const worker = workerState[workerName];
   const rows = buckets[workerName];
@@ -1214,6 +1286,7 @@ Object.keys(buckets).forEach(function(workerName) {
     }
   }
   sortWorkerSheetByColor_(worker.sheet);
+  applyTransferLists_(worker.sheet, transferPeople);
   count += rows.length;
 });
 return count;
@@ -1230,16 +1303,13 @@ function strikeIssuedCutters_(taskSheet, plans) {
       }
     }
     if (!cutter) return;
-    var cell = taskSheet.getRange(plan.row, 4);
-    var rich = cell.getRichTextValue();
-    var text = rich && rich.getText ? rich.getText() : "";
-    if (!text) text = String(cell.getValue() || "");
+    var text = String(plan.dValue || "").trim();
     if (!text || !chainHasWorker_(text, cutter)) return;
-    if (!rich || !rich.getText()) rich = SpreadsheetApp.newRichTextValue().setText(text).build();
+    var rich = SpreadsheetApp.newRichTextValue().setText(text).build();
     var token = findUnstruckToken_(rich, cutter);
     if (!token) return;
     var updated = applyStrikethrough_(rich, token.start, token.end);
-    cell.setRichTextValue(updated);
+    taskSheet.getRange(plan.row, 4).setRichTextValue(updated);
     var nextName = nextWorkerAfter_(updated, token);
     if (nextName) highlightNextWorkerDetail_(nextName, plan.detailName, plan.quantity, !!plan.urgent, plan.time);
     if (chainLastWorkerStruck_(updated)) taskSheet.getRange(plan.row, 1, 1, 5).setBackground("#b6d7a8");
@@ -1250,19 +1320,11 @@ function applyTaskRowResults_(taskSheet, updates) {
 if (!updates.length) return;
 const lastRow = taskSheet.getLastRow();
 if (lastRow < 4) return;
-const height = lastRow - 3;
-const dValues = taskSheet.getRange(4, 4, height, 1).getValues();
-const backgrounds = taskSheet.getRange(4, 1, height, 5).getBackgrounds();
-
 updates.forEach(function(update) {
-  const index = update.row - 4;
-  if (index < 0 || index >= height) return;
-  dValues[index][0] = update.dValue;
-  for (let col = 0; col < 5; col++) backgrounds[index][col] = update.color;
+  if (update.row < 4 || update.row > lastRow) return;
+  taskSheet.getRange(update.row, 4).setValue(update.dValue);
+  taskSheet.getRange(update.row, 1, 1, 5).setBackground(update.color);
 });
-
-taskSheet.getRange(4, 4, height, 1).setValues(dValues);
-taskSheet.getRange(4, 1, height, 5).setBackgrounds(backgrounds);
 }
 
 function uniqueTexts_(items) {
@@ -1639,6 +1701,7 @@ function isSingleColumnRule_(rule, column) {
     range.setBackground("#00ffff");
     range.setFontSize(10);
     range.setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(["Зробив"], true).setAllowInvalid(true).build());
+    closeTransferCell_(sheet, row);
     } else {
     if (!startCell.getValue()) {
       range.clearContent();
@@ -1656,6 +1719,7 @@ function isSingleColumnRule_(rule, column) {
         if (minutes !== "" && minutes !== null) factCell.setValue(minutes);
       }
       markWorkerFinishedOnTask_(sheet.getName(), nameCell.getValue(), sheet.getRange(row, 2).getValue(), nameCell.getNote());
+      closeTransferCell_(sheet, row);
     }
     sortWorkerSheetByColor_(sheet);
   }
@@ -1714,6 +1778,276 @@ function isSingleColumnRule_(rule, column) {
     }
   }
   
+var TRANSFER_COL = 11;
+
+function ensureTransferLists_() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var directory = transferDirectory_();
+  ss.getSheets().forEach(function(sheet) {
+    if (!isWorkerTaskSheet_(sheet)) return;
+    applyTransferLists_(sheet, directory);
+  });
+}
+
+function ensureTransferHeader_(sheet) {
+  var cell = sheet.getRange(1, TRANSFER_COL);
+  cell.setValue("Передати").setFontWeight("bold").setFontColor("#000000").setFontSize(10);
+  cell.setNote("У списку лише ті, хто має цю операцію в «Рівень». Взяте і зроблене передати не можна.");
+  if (sheet.getColumnWidth(TRANSFER_COL) < 160) sheet.setColumnWidth(TRANSFER_COL, 180);
+}
+
+function transferDirectory_() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var level = ss.getSheetByName("Рівень");
+  if (!level) return [];
+  var byKey = {};
+  loadWorkers_(level).workers.forEach(function(worker) {
+    var key = worker.name.replace(/\s+/g, " ").trim().toLowerCase();
+    if (!key) return;
+    if (!byKey[key]) byKey[key] = { key: key, name: worker.name, specs: {} };
+    worker.specs.forEach(function(spec) {
+      if (spec) byKey[key].specs[spec] = true;
+    });
+  });
+  var list = [];
+  Object.keys(byKey).forEach(function(key) {
+    var sheet = getSheetCaseInsensitive(ss, byKey[key].name);
+    if (!sheet || !isWorkerTaskSheet_(sheet)) return;
+    byKey[key].name = sheet.getName();
+    list.push(byKey[key]);
+  });
+  list.sort(function(a, b) { return a.name.localeCompare(b.name, "uk"); });
+  return list;
+}
+
+function rowSpecs_(label) {
+  var text = String(label || "").trim();
+  if (text.charAt(text.length - 1) !== ")") return [];
+  var depth = 0;
+  for (var i = text.length - 1; i >= 0; i--) {
+    var ch = text.charAt(i);
+    if (ch === ")") depth++;
+    else if (ch === "(") {
+      depth--;
+      if (depth === 0) {
+        return text.slice(i + 1, text.length - 1).split(",").map(function(spec) {
+          return spec.replace(/\s+/g, " ").trim().toLowerCase();
+        }).filter(Boolean);
+      }
+    }
+  }
+  return [];
+}
+
+function receiversForSpecs_(directory, specs, selfName) {
+  var self = String(selfName || "").replace(/\s+/g, " ").trim().toLowerCase();
+  if (!specs.length) return [];
+  var names = [];
+  directory.forEach(function(person) {
+    if (person.key === self) return;
+    for (var i = 0; i < specs.length; i++) {
+      if (!person.specs[specs[i]]) return;
+    }
+    names.push(person.name);
+  });
+  return names;
+}
+
+function transferLocked_(action) {
+  var text = String(action || "").trim().toLowerCase();
+  return text === "взяв" || text === "обрати" || text === "зробив";
+}
+
+function closeTransferCell_(sheet, row) {
+  var cell = sheet.getRange(row, TRANSFER_COL);
+  cell.clearContent();
+  cell.clearNote();
+  cell.clearDataValidations();
+}
+
+function applyTransferLists_(sheet, directory) {
+  if (!sheet || !isWorkerTaskSheet_(sheet)) return;
+  ensureTransferHeader_(sheet);
+  var last = sheet.getLastRow();
+  if (last < 3) return;
+  var height = last - 2;
+  var names = sheet.getRange(3, 1, height, 1).getValues();
+  var actions = sheet.getRange(3, 5, height, 1).getValues();
+  sheet.getRange(3, TRANSFER_COL, height, 1).clearDataValidations();
+  var groups = {};
+  for (var i = 0; i < height; i++) {
+    var label = String(names[i][0] || "").trim();
+    if (!label) continue;
+    if (transferLocked_(actions[i][0])) continue;
+    var receivers = receiversForSpecs_(directory, rowSpecs_(label), sheet.getName());
+    if (!receivers.length) {
+      sheet.getRange(i + 3, TRANSFER_COL).setNote("Немає кому передати цю операцію.");
+      continue;
+    }
+    var key = receivers.join("\n");
+    if (!groups[key]) groups[key] = { names: receivers, rows: [] };
+    groups[key].rows.push(i + 3);
+  }
+  Object.keys(groups).forEach(function(key) {
+    var group = groups[key];
+    var rule = SpreadsheetApp.newDataValidation()
+      .requireValueInList(group.names, true)
+      .setAllowInvalid(false)
+      .build();
+    group.rows.forEach(function(row) {
+      var cell = sheet.getRange(row, TRANSFER_COL);
+      cell.setNote("");
+      cell.setFontSize(10);
+      cell.setFontColor("#000000");
+      cell.setDataValidation(rule);
+    });
+  });
+}
+
+function applyTransferChoice_(e) {
+  var range = e.range;
+  if (!range || range.getNumRows() !== 1 || range.getNumColumns() !== 1) return;
+  if (range.getColumn() !== TRANSFER_COL || range.getRow() < 3) return;
+  var sheet = range.getSheet();
+  if (!isWorkerTaskSheet_(sheet)) return;
+  var target = e.value ? String(e.value).trim() : "";
+  if (!target) return;
+
+  var lock = LockService.getScriptLock();
+  var locked = false;
+  var result = { ok: false, message: "Таблиця зайнята. Оберіть ще раз." };
+  try {
+    lock.waitLock(15000);
+    locked = true;
+    result = transferWorkerRow_(sheet, range.getRow(), target);
+  } catch (err) {
+    result = { ok: false, message: String(err && err.message ? err.message : err) };
+  } finally {
+    if (locked) lock.releaseLock();
+  }
+  if (!result.ok) range.clearContent();
+  sheet.getParent().toast(result.message, "Передати", 8);
+}
+
+function transferWorkerRow_(sheet, row, targetName) {
+  var label = String(sheet.getRange(row, 1).getValue() || "").trim();
+  if (!label) return { ok: false, message: "Порожній рядок." };
+  var action = String(sheet.getRange(row, 5).getValue() || "").trim().toLowerCase();
+  if (action === "зробив") return { ok: false, message: "Вже зроблено. Передати не можна." };
+  if (action === "взяв" || action === "обрати") return { ok: false, message: "Вже взято. Передати не можна." };
+  var made = Number(sheet.getRange(row, 9).getValue());
+  if (made > 0) return { ok: false, message: "Вже здано частину. Передати можна, поки нічого не здано." };
+
+  var directory = transferDirectory_();
+  var allowed = receiversForSpecs_(directory, rowSpecs_(label), sheet.getName());
+  var target = "";
+  for (var i = 0; i < allowed.length; i++) {
+    if (allowed[i].toLowerCase() === targetName.toLowerCase()) target = allowed[i];
+  }
+  if (!target) return { ok: false, message: "Цій людині цю операцію передати не можна." };
+
+  var note = String(sheet.getRange(row, 1).getNote() || "");
+  var found = findOpenTaskChain_(sheet.getName(), label, parentDetailTime_(note));
+  if (!found) return { ok: false, message: "У «Завданні» немає відкритого кроку для цього рядка." };
+  var updated = replaceChainWorker_(found.rich, sheet.getName(), target);
+  if (!updated) return { ok: false, message: "У ланцюжку це ім'я вже закреслене." };
+
+  var dest = getSheetCaseInsensitive(sheet.getParent(), target);
+  if (!dest) return { ok: false, message: "Аркуш «" + target + "» не знайдено." };
+  var values = sheet.getRange(row, 1, 1, 4).getValues();
+  var destRow = Math.max(dest.getLastRow() + 1, 3);
+  dest.getRange(destRow, 1, 1, 4).setValues(values);
+  dest.getRange(destRow, 1).setNote(note);
+  var urgent = isUrgentMark_(found.sheet.getRange(found.row, 6).getValue());
+  var current = currentChainWorker_(updated).replace(/\s+/g, " ").trim().toLowerCase();
+  var color = current === target.toLowerCase() ? (urgent ? COLOR_ROW_URGENT : COLOR_ROW_READY) : COLOR_ROW_NEW;
+  dest.getRange(destRow, 1, 1, 4).setBackground(color).setFontColor("#000000").setFontLine("none");
+  dest.getRange(destRow, 5).clearContent().setBackground(color).setFontSize(10).setFontColor("#000000")
+    .setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(["Взяв"], true).setAllowInvalid(true).build());
+  found.sheet.getRange(found.row, 4).setRichTextValue(updated);
+
+  var width = Math.max(sheet.getLastColumn(), TRANSFER_COL);
+  var source = sheet.getRange(row, 1, 1, width);
+  source.clearContent();
+  source.clearNote();
+  source.setBackground("#ffffff");
+  source.setFontLine("none");
+  source.setFontColor("#000000");
+  sheet.getRange(row, 5).setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(["Взяв", "Зробив"], true).setAllowInvalid(true).build());
+  sheet.getRange(row, TRANSFER_COL).clearDataValidations();
+  setTransferCell_(dest, destRow, directory);
+  sortWorkerSheetByColor_(dest);
+  sortWorkerSheetByColor_(sheet);
+  return { ok: true, message: "Передано " + target + ": " + cleanDetailName(label) };
+}
+
+function setTransferCell_(sheet, row, directory) {
+  ensureTransferHeader_(sheet);
+  var label = String(sheet.getRange(row, 1).getValue() || "").trim();
+  var cell = sheet.getRange(row, TRANSFER_COL);
+  cell.clearContent();
+  cell.setFontSize(10);
+  cell.setFontColor("#000000");
+  var receivers = receiversForSpecs_(directory, rowSpecs_(label), sheet.getName());
+  if (!receivers.length) {
+    cell.clearDataValidations();
+    cell.setNote("Немає кому передати цю операцію.");
+    return;
+  }
+  cell.setNote("");
+  cell.setDataValidation(SpreadsheetApp.newDataValidation()
+    .requireValueInList(receivers, true)
+    .setAllowInvalid(false)
+    .build());
+}
+
+function findOpenTaskChain_(workerName, detailLabel, detailTime) {
+  var taskSheet = getSheetCaseInsensitive(SpreadsheetApp.getActiveSpreadsheet(), "Завдання");
+  if (!taskSheet || taskSheet.getLastRow() < 4) return null;
+  var clean = cleanDetailName(detailLabel);
+  var wantTime = normalizeDetailTime_(detailTime);
+  var height = taskSheet.getLastRow() - 3;
+  var names = taskSheet.getRange(4, 1, height, 1).getValues();
+  var times = taskSheet.getRange(4, 7, height, 1).getValues();
+  var chains = taskSheet.getRange(4, 4, height, 1).getRichTextValues();
+  var timed = null;
+  var loose = null;
+  for (var i = 0; i < height; i++) {
+    if (cleanDetailName(names[i][0]) !== clean) continue;
+    var rich = chains[i][0];
+    if (!findUnstruckToken_(rich, workerName)) continue;
+    var item = { sheet: taskSheet, row: i + 4, rich: rich };
+    if (wantTime && normalizeDetailTime_(times[i][0]) === wantTime) timed = item;
+    else if (!loose) loose = item;
+  }
+  if (wantTime) return timed;
+  return loose;
+}
+
+function replaceChainWorker_(rich, fromName, toName) {
+  var token = findUnstruckToken_(rich, fromName);
+  if (!token) return null;
+  var text = rich.getText();
+  var next = text.slice(0, token.start) + toName + text.slice(token.end);
+  var shift = toName.length - (token.end - token.start);
+  var builder = SpreadsheetApp.newRichTextValue().setText(next);
+  var strike = SpreadsheetApp.newTextStyle().setStrikethrough(true).build();
+  var runs = rich.getRuns();
+  for (var i = 0; i < runs.length; i++) {
+    if (!runs[i].getTextStyle().isStrikethrough()) continue;
+    var runStart = runs[i].getStartIndex();
+    var runEnd = runs[i].getEndIndex();
+    if (runStart >= runEnd) continue;
+    if (runEnd <= token.start) builder.setTextStyle(runStart, runEnd, strike);
+    else if (runStart >= token.end) builder.setTextStyle(runStart + shift, runEnd + shift, strike);
+    else {
+      if (runStart < token.start) builder.setTextStyle(runStart, token.start, strike);
+      if (runEnd > token.end) builder.setTextStyle(token.end + shift, runEnd + shift, strike);
+    }
+  }
+  return builder.build();
+}
+
   function isWorkerTaskSheet_(sheet) {
     var name = sheet.getName().toLowerCase().trim();
   if (name.indexOf("результати") === 0 || WORKER_SHEETS_IGNORE.indexOf(name) !== -1) return false;
@@ -2011,168 +2345,8 @@ ss.getSheets().forEach(function(sheet) {
 ss.toast("Вибір «Взяв», потім «Зробив» повернуто на аркушах: " + count, "Дія", 8);
 }
 
-/**
- * Сторінка сканера відкриває це посилання:
- * .../exec?code=НАЗВА&action=start&back=https://.../scan/
- * Ім'я виконавця не передається. Черга береться з «Направлення».
- */
 function doGet(e) {
-  var params = (e && e.parameter) || {};
-  var code = String(params.code || "").trim();
-  var action = String(params.action || "start").trim().toLowerCase();
-  var back = String(params.back || "");
-  if (!code) return workerAppPage_();
-  if (action === "log" || action === "скан") {
-    return logScanPage_(code, back);
-  }
-  if (action !== "start" && action !== "початок") {
-    return scanPage_("Немає такої дії", "Зараз сканер передає лише початок роботи.", back);
-  }
-
-  var lock = LockService.getScriptLock();
-  var locked = false;
-  try {
-    lock.waitLock(20000);
-    locked = true;
-    var result = startDetailByScan_(code);
-    return scanPage_(result.title, result.text, back);
-  } catch (err) {
-    if (!locked) {
-      return scanPage_("Зайнято", "Таблиця зайнята іншим скануванням. Зачекайте кілька секунд і скануйте знову.", back);
-    }
-    return scanPage_("Помилка", String(err && err.message ? err.message : err), back);
-  } finally {
-    if (locked) lock.releaseLock();
-  }
-}
-
-function logScanPage_(code, back) {
-  var lock = LockService.getScriptLock();
-  var locked = false;
-  try {
-    lock.waitLock(20000);
-    locked = true;
-    var result = appendScanLog_(code);
-    return scanPage_(result.title, result.text, back);
-  } catch (err) {
-    if (!locked) {
-      return scanPage_("Зайнято", "Таблиця зайнята іншим скануванням. Зачекайте кілька секунд і скануйте знову.", back);
-    }
-    return scanPage_("Помилка", String(err && err.message ? err.message : err), back);
-  } finally {
-    if (locked) lock.releaseLock();
-  }
-}
-
-function appendScanLog_(text) {
-  var ss = SpreadsheetApp.getActiveSpreadsheet();
-  var sheet = ss.getSheetByName("Скан");
-  if (!sheet) {
-    sheet = ss.insertSheet("Скан");
-    sheet.getRange("A1").setValue("Скан").setFontWeight("bold");
-    sheet.getRange("C1").setFormula('=IMAGE("https://quickchart.io/qr?text=Ylian&size=300&margin=1")');
-    sheet.setRowHeight(1, 320);
-    sheet.setColumnWidth(3, 320);
-  }
-  var next = Math.max(sheet.getLastRow(), 1) + 1;
-  sheet.getRange(next, 1).setValue(text);
-  return { title: "Записано", text: "На аркуші «Скан» додано: " + text };
-}
-
-function startDetailByScan_(raw) {
-  var parsed = parseScanCode_(raw);
-  if (!parsed.name) return { title: "Порожній код", text: "У коді немає назви деталі." };
-
-  var ss = SpreadsheetApp.getActiveSpreadsheet();
-  var taskSheet = getSheetCaseInsensitive(ss, "Завдання");
-  if (!taskSheet) return { title: "Немає аркуша", text: "Аркуш «Завдання» не знайдено." };
-
-  var lastRow = taskSheet.getLastRow();
-  if (lastRow < 4) return { title: "Не знайдено", text: "На аркуші «Завдання» немає цієї деталі." };
-
-  var height = lastRow - 3;
-  var names = taskSheet.getRange(4, 1, height, 1).getValues();
-  var qtys = taskSheet.getRange(4, 2, height, 1).getValues();
-  var chains = taskSheet.getRange(4, 4, height, 1).getRichTextValues();
-  var times = taskSheet.getRange(4, 7, height, 1).getValues();
-  var hits = [];
-
-  for (var i = 0; i < names.length; i++) {
-    if (cleanDetailName(names[i][0]) !== parsed.name) continue;
-    var rowQty = Number(qtys[i][0]);
-    if (parsed.qty !== null && !isNaN(parsed.qty) && !isNaN(rowQty) && rowQty !== parsed.qty) continue;
-    var rowTime = normalizeDetailTime_(times[i][0]);
-    if (parsed.time && rowTime !== parsed.time) continue;
-    var worker = currentChainWorker_(chains[i][0]);
-    if (!worker) continue;
-    hits.push({ qty: rowQty, worker: worker, time: rowTime });
-  }
-
-  if (!hits.length) {
-    return { title: "Не знайдено", text: "Деталь «" + parsed.name + "» немає в черзі або ланцюжок уже закритий." };
-  }
-
-  var open = [];
-  var begun = [];
-  var finished = [];
-  for (var h = 0; h < hits.length; h++) {
-    var hit = hits[h];
-    var sheet = getSheetCaseInsensitive(ss, hit.worker);
-    if (!sheet) continue;
-    var found = findWorkerDetailRow_(sheet, parsed.name, isNaN(hit.qty) ? null : hit.qty, hit.time);
-    if (!found) continue;
-    hit.sheet = sheet;
-    hit.found = found;
-    if (found.waiting) open.push(hit);
-    else if (found.started) begun.push(hit);
-    else if (found.done) finished.push(hit);
-  }
-
-  if (open.length > 1) {
-    var lines = [];
-    for (var o = 0; o < open.length; o++) lines.push(open[o].worker + ", кількість " + open[o].qty + (open[o].time ? ", " + open[o].time : ""));
-    return { title: "Кілька деталей", text: "Однакових деталей кілька. Зробіть QR ще раз: у коді має бути час із колонки «Час».\n" + lines.join("\n") };
-  }
-  if (open.length === 1) {
-    var one = open[0];
-    if (one.found.bind && one.time) one.sheet.getRange(one.found.waiting, 1).setNote(one.time);
-    var marked = markWorkerTook_(one.sheet, one.found.waiting);
-    if (!marked.ok) {
-      return { title: "Вже почато", text: one.worker + " уже взяв «" + parsed.name + "». Початок: " + marked.time };
-    }
-    return { title: "Взято", text: one.worker + " почав «" + parsed.name + "», кількість " + one.qty + (one.time ? ", " + one.time : "") + ". Початок: " + marked.time };
-  }
-  if (begun.length) {
-    var current = begun[begun.length - 1];
-    var startVal = current.sheet.getRange(current.found.started, 6).getValue();
-    return { title: "Вже почато", text: current.worker + " уже взяв «" + parsed.name + "». Початок: " + startVal };
-  }
-  if (finished.length) {
-    return { title: "Вже зроблено", text: "Поточний крок для «" + parsed.name + "» уже закритий." };
-  }
-  return { title: "Немає рядка", text: "У виконавця з черги немає цієї деталі на аркуші." };
-}
-
-function parseScanCode_(raw) {
-  var text = String(raw || "").replace(/\u00a0/g, " ").trim();
-  var qty = null;
-  var time = "";
-  var name = text;
-  var split = text.split("|");
-  if (split.length >= 2) {
-    var last = split[split.length - 1].trim();
-    if (isDetailTime_(last)) {
-      time = last;
-      split = split.slice(0, -1);
-      last = split.length ? split[split.length - 1].trim() : "";
-    }
-    if (split.length >= 2 && /^\d+(\.\d+)?$/.test(last.replace(",", "."))) {
-      qty = Number(last.replace(",", "."));
-      split = split.slice(0, -1);
-    }
-    name = split.join("|").trim();
-  }
-  return { name: cleanDetailName(name), qty: qty, time: time };
+  return workerAppPage_();
 }
 
 function isDetailTime_(value) {
@@ -2213,39 +2387,6 @@ function currentChainWorker_(rich) {
   return "";
 }
 
-function findWorkerDetailRow_(sheet, cleanDetail, qtyNum, time) {
-  var last = sheet.getLastRow();
-  if (last < 3) return null;
-  var count = last - 2;
-  var names = sheet.getRange(3, 1, count, 1).getValues();
-  var notes = sheet.getRange(3, 1, count, 1).getNotes();
-  var qtys = sheet.getRange(3, 2, count, 1).getValues();
-  var actions = sheet.getRange(3, 5, count, 1).getValues();
-  var starts = sheet.getRange(3, 6, count, 1).getValues();
-  var waiting = 0;
-  var started = 0;
-  var done = 0;
-  var loose = 0;
-  for (var i = 0; i < count; i++) {
-    if (cleanDetailName(names[i][0]) !== cleanDetail) continue;
-    var rowQty = Number(qtys[i][0]);
-    if (qtyNum !== null && !isNaN(qtyNum) && !isNaN(rowQty) && rowQty !== qtyNum) continue;
-    var action = String(actions[i][0] || "").trim().toLowerCase();
-    var row = i + 3;
-    var note = String(notes[i][0] || "").trim();
-    if (time && note !== time) {
-      if (!note && action !== "зробив" && action !== "взяв" && action !== "обрати" && !starts[i][0]) loose = row;
-      continue;
-    }
-    if (action === "зробив") done = row;
-    else if (action === "взяв" || action === "обрати" || starts[i][0]) started = row;
-    else waiting = row;
-  }
-  if (time && !waiting && !started && !done && loose) return { waiting: loose, started: 0, done: 0, bind: true };
-  if (!waiting && !started && !done) return null;
-  return { waiting: waiting, started: started, done: done, bind: false };
-}
-
 function markWorkerTook_(sheet, row) {
   var nameCell = sheet.getRange(row, 1);
   var actionCell = sheet.getRange(row, 5);
@@ -2264,6 +2405,7 @@ function markWorkerTook_(sheet, row) {
   actionCell.setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(["Зробив"], true).setAllowInvalid(true).build());
   nameCell.setBackground("#00ffff");
   startCell.setValue(dateTime);
+  closeTransferCell_(sheet, row);
   sortWorkerSheetByColor_(sheet);
   return { ok: true, time: dateTime };
 }
@@ -2285,6 +2427,7 @@ function markWorkerRelease_(sheet, row) {
   actionCell.setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(["Взяв"], true).setAllowInvalid(false).build());
   nameCell.setBackground(color);
   startCell.clearContent();
+  setTransferCell_(sheet, row, transferDirectory_());
   sortWorkerSheetByColor_(sheet);
   return { ok: true };
 }
@@ -2316,6 +2459,7 @@ function markWorkerDone_(sheet, row) {
   if (!(parent && note !== parent)) {
     markWorkerFinishedOnTask_(sheet.getName(), nameCell.getValue(), sheet.getRange(row, 2).getValue(), note);
   }
+  closeTransferCell_(sheet, row);
   sortWorkerSheetByColor_(sheet);
   return { ok: true, time: dateTime };
 }
@@ -2426,17 +2570,6 @@ function releasePartialToNext_(fromSheet, row, amount) {
   }
   sortWorkerSheetByColor_(nextSheet);
   return { ok: true, worker: nextName, qty: give };
-}
-
-function scanPage_(title, text, back) {
-  var button = "";
-  if (/^https:\/\//i.test(back)) {
-    button = '<p><a class="btn" href="' + scanEscape_(back) + '">Сканувати ще</a></p>';
-  }
-  var html = '<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
-    + '<style>body{font-family:sans-serif;margin:24px;background:#111;color:#fff}h1{font-size:34px;margin:0 0 12px}p{font-size:22px;white-space:pre-wrap;line-height:1.35}a.btn{display:inline-block;margin-top:28px;padding:18px 28px;background:#00ffff;color:#000;font-size:24px;font-weight:700;text-decoration:none;border-radius:10px}</style>'
-    + '</head><body><h1>' + scanEscape_(title) + '</h1><p>' + scanEscape_(text) + '</p>' + button + '</body></html>';
-  return HtmlService.createHtmlOutput(html).setTitle(title);
 }
 
 /**
@@ -3334,144 +3467,6 @@ function normalizePhone_(value) {
 
 function normalizePerson_(value) {
   return String(value || "").replace(/\s+/g, " ").trim().toLowerCase();
-}
-
-function scanEscape_(value) {
-  return String(value || "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
-}
-
-/**
- * Показує QR вибраних рядків аркуша «Завдання» і дає зберегти кожен як PNG.
- * У коді назва деталі, а якщо є кількість — ще й вона через знак |.
- */
-function showDetailQr() {
-  var ss = SpreadsheetApp.getActiveSpreadsheet();
-  var sheet = ss.getActiveSheet();
-  if (!sheet || sheet.getName().toLowerCase().trim() !== "завдання") {
-    ss.toast("Станьте на рядок деталі на аркуші «Завдання».", "QR", 6);
-    return;
-  }
-  var range = sheet.getActiveRange();
-  if (!range) return;
-  var start = range.getRow();
-  var end = range.getLastRow();
-  if (end < 4) {
-    ss.toast("Оберіть рядок з деталлю, не заголовок.", "QR", 6);
-    return;
-  }
-  if (start < 4) start = 4;
-  if (end - start > 11) {
-    ss.toast("За раз можна зробити до 12 кодів. Оберіть менше рядків.", "QR", 6);
-    return;
-  }
-
-  ensureTimeHeader_(sheet);
-  var takenTimes = {};
-  var lastTimeRow = sheet.getLastRow();
-  if (lastTimeRow >= 4) {
-    var existingTimes = sheet.getRange(4, 7, lastTimeRow - 3, 1).getValues();
-    for (var t = 0; t < existingTimes.length; t++) {
-      var used = normalizeDetailTime_(existingTimes[t][0]);
-      if (used) takenTimes[used] = true;
-    }
-  }
-  var timeZone = SpreadsheetApp.getActiveSpreadsheet().getSpreadsheetTimeZone();
-
-  var images = [];
-  for (var row = start; row <= end; row++) {
-    var name = cleanDetailName(sheet.getRange(row, 1).getValue());
-    if (!name) continue;
-    var qty = sheet.getRange(row, 2).getValue();
-    var timeCell = sheet.getRange(row, 7);
-    var time = normalizeDetailTime_(timeCell.getValue());
-    if (!time) {
-      time = nextDetailTime_(takenTimes, timeZone);
-      timeCell.setValue(time);
-    }
-    var payload = detailQrPayload_(name, qty, time);
-    var png = fetchQrPng_(payload);
-    if (!png) {
-      ss.toast("Не вдалося зробити QR. Перевірте інтернет і спробуйте ще раз.", "QR", 8);
-      return;
-    }
-    images.push({ payload: payload, file: detailQrFileName_(name, qty, time), png: png });
-  }
-  if (!images.length) {
-    ss.toast("У вибраних рядках немає назви деталі.", "QR", 6);
-    return;
-  }
-
-  var height = Math.min(160 + images.length * 380, 720);
-  SpreadsheetApp.getUi().showModalDialog(
-    HtmlService.createHtmlOutput(detailQrDialogHtml_(images)).setWidth(440).setHeight(height),
-    "QR деталі"
-  );
-}
-
-function detailQrPayload_(name, qty, time) {
-  var payload = name;
-  var number = Number(qty);
-  if (qty !== "" && qty !== null && qty !== undefined && !isNaN(number)) payload += "|" + number;
-  if (time) payload += "|" + time;
-  return payload;
-}
-
-function detailQrFileName_(name, qty, time) {
-  var base = String(name).replace(/[\\/:*?"<>|]/g, "-").replace(/\s+/g, " ").trim();
-  var number = Number(qty);
-  if (qty !== "" && qty !== null && qty !== undefined && !isNaN(number)) base += "-" + number;
-  var clock = String(time || "").replace(/[\\/:*?"<>| ]/g, "-");
-  if (clock) base += "-" + clock;
-  if (!base) base = "qr";
-  return base + ".png";
-}
-
-function fetchQrPng_(text) {
-  var url = "https://quickchart.io/qr?format=png&size=480&margin=1&text=" + encodeURIComponent(text);
-  var response = UrlFetchApp.fetch(url, { muteHttpExceptions: true });
-  if (response.getResponseCode() !== 200) return "";
-  var bytes = response.getContent();
-  if (!bytes || bytes.length < 100) return "";
-  return Utilities.base64Encode(bytes);
-}
-
-function detailQrDialogHtml_(images) {
-  var data = JSON.stringify(images).replace(/</g, "\\u003c");
-  return '<!DOCTYPE html><html><head><meta charset="utf-8"><style>'
-    + 'body{font-family:sans-serif;margin:16px;color:#111}'
-    + 'img{width:300px;height:300px;display:block;background:#fff}'
-    + 'p{font-size:16px;word-break:break-all;margin:8px 0}'
-    + 'button{font-size:18px;padding:12px 16px;margin:0 0 28px;cursor:pointer;border:0;border-radius:8px;background:#111;color:#fff}'
-    + '</style></head><body><div id="list"></div><script>'
-    + 'var images=' + data + ';'
-    + 'var list=document.getElementById("list");'
-    + 'images.forEach(function(item){'
-    + 'var img=document.createElement("img");'
-    + 'img.src="data:image/png;base64,"+item.png;'
-    + 'img.alt=item.payload;'
-    + 'var p=document.createElement("p");'
-    + 'p.textContent=item.payload;'
-    + 'var button=document.createElement("button");'
-    + 'button.type="button";'
-    + 'button.textContent="Зберегти картинку";'
-    + 'button.onclick=function(){savePng(item);};'
-    + 'list.appendChild(img);list.appendChild(p);list.appendChild(button);'
-    + '});'
-    + 'function savePng(item){'
-    + 'var binary=atob(item.png);'
-    + 'var bytes=new Uint8Array(binary.length);'
-    + 'for(var i=0;i<binary.length;i++)bytes[i]=binary.charCodeAt(i);'
-    + 'var url=URL.createObjectURL(new Blob([bytes],{type:"image/png"}));'
-    + 'var a=document.createElement("a");'
-    + 'a.href=url;a.download=item.file;'
-    + 'document.body.appendChild(a);a.click();a.remove();'
-    + 'setTimeout(function(){URL.revokeObjectURL(url);},1000);'
-    + '}'
-    + '</script></body></html>';
 }
 
 function workerAppPage_() {
