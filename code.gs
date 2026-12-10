@@ -26,8 +26,8 @@ function stripBracketGroups_(text) {
   return out;
 }
 
-var WORKER_SHEETS_IGNORE = ["таблиця", "приход", "чистік", "задачі", "калькулятор розрахунку", "рівень", "довідник деталей", "завдання", "доступ", "зараз", "діаграма"];
-var SEARCH_SHEETS_IGNORE = ["таблиця", "приход", "чистік", "зараз", "діаграма"];
+var WORKER_SHEETS_IGNORE = ["таблиця", "приход", "чистік", "задачі", "калькулятор розрахунку", "рівень", "довідник деталей", "завдання", "доступ", "зараз", "діаграма", "брак"];
+var SEARCH_SHEETS_IGNORE = ["таблиця", "приход", "чистік", "зараз", "діаграма", "брак"];
 var CUTTING_SPECS = ["відрізна", "пило-отрезная", "пило-відрізна", "заготівельна(різання)", "отрезная"];
 var WELDING_SPECS = ["дуговая сварка в смеси инертных и активных газов плавящимся электродом", "дугове зварювання в інертних газах електродом, що не плавиться, з присадним металом", "зварювання"];
 var CLEANING_SPECS = ["зачищення", "зачистка"];
@@ -93,7 +93,9 @@ function roundMinutes_(value) {
     .addItem('Вирівняти аркуші виконавців', 'alignWorkerSheets')
       .addItem('Поставити вибір «Обрати / Зробив»', 'applyStatusDropdowns')
       .addItem('Оновити аркуш «Зараз»', 'refreshWhoIsWorking')
+      .addItem('Оновити діаграми', 'buildLoadCharts')
       .addItem('Аркуш «Відпустки»', 'buildAbsenceSheet')
+      .addItem('Підключити Telegram', 'linkTelegram')
     .addSeparator()
     .addItem('Оновити аркуш «Меню»', 'buildNavigationSheet')
       .addToUi();
@@ -212,7 +214,7 @@ function ensureTimeHeader_(sheet) {
 function buildNavigationSheet() {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var logicOrder = ["завдання", "довідник деталей", "рівень"];
-  var skipAsWorker = ["меню", "таблиця", "приход", "чистік", "задачі", "калькулятор розрахунку", "рівень", "довідник деталей", "завдання", "доступ", "зараз", "діаграма"];
+  var skipAsWorker = ["меню", "таблиця", "приход", "чистік", "задачі", "калькулятор розрахунку", "рівень", "довідник деталей", "завдання", "доступ", "зараз", "діаграма", "брак"];
   var logic = [];
   var workers = [];
   var other = [];
@@ -900,6 +902,7 @@ var ABSENCE_MONTHS_ = {
 function matchWorkerName_(value, workerNames) {
   var text = String(value || "").replace(/\s+/g, " ").trim().toLowerCase();
   if (!text) return "";
+  var words = text.split(" ");
   var exact = "";
   var best = "";
   var bestLength = 0;
@@ -907,15 +910,22 @@ function matchWorkerName_(value, workerNames) {
     var name = String(workerNames[i] || "").replace(/\s+/g, " ").trim();
     var key = name.toLowerCase();
     if (!key) continue;
+    var hit = text === key || text.indexOf(key + " ") === 0 || shortNameMatches_(key, words);
+    if (!hit) continue;
     if (text === key) exact = name;
-    if (text === key || text.indexOf(key + " ") === 0) {
-      if (key.length > bestLength) {
-        best = name;
-        bestLength = key.length;
-      }
+    if (key.length > bestLength) {
+      best = name;
+      bestLength = key.length;
     }
   }
   return exact || best;
+}
+
+function shortNameMatches_(key, words) {
+  var match = key.match(/^(.+?)\s+([a-zа-яіїєґ])\.?$/i);
+  if (!match || words.length < 2) return false;
+  if (words[0] !== match[1].toLowerCase()) return false;
+  return words[1].charAt(0) === match[2].toLowerCase();
 }
 
 function absenceYear_(sheetName, now, timeZone) {
@@ -1148,7 +1158,7 @@ return Object.keys(workerState).filter(function(name) {
   const workerSpecs = worker.specs;
   const isWorkerCnc = isWorkerCncMachine(name, workerSpecs);
 
-  if (!ctx.hasCncOp && isWorkerCnc) return false;
+  if (!ctx.hasCncOp && isWorkerCnc && workerSpecs.indexOf(ctx.specClean) === -1) return false;
 
   if (ctx.isAdjacentToWelding) {
     const isWelder = nameClean.indexOf("зварювальник") !== -1 || workerSpecs.some(function(spec) {
@@ -1683,6 +1693,7 @@ function isSingleColumnRule_(rule, column) {
     if (!isWorkerTaskSheet_(sheet)) return;
   
     var choice = e.value ? String(e.value).trim().toLowerCase() : "";
+    if (!choice) choice = String(range.getValue() || "").trim().toLowerCase();
   if (choice !== "обрати" && choice !== "взяв" && choice !== "зробив") return;
   
     var row = range.getRow();
@@ -1696,7 +1707,7 @@ function isSingleColumnRule_(rule, column) {
     var factCell = sheet.getRange(row, 8);
   
   if (choice === "обрати" || choice === "взяв") {
-      nameCell.setBackground("#00ffff");
+      sheet.getRange(row, 1, 1, 4).setBackground("#00ffff");
       if (!startCell.getValue()) startCell.setValue(dateTime);
     range.setBackground("#00ffff");
     range.setFontSize(10);
@@ -1709,10 +1720,10 @@ function isSingleColumnRule_(rule, column) {
       SpreadsheetApp.getActiveSpreadsheet().toast("Спочатку Взяв", "Дія", 5);
       return;
       }
+      sheet.getRange(row, 1, 1, 4).setBackground("#00ff00");
       range.setBackground("#00ff00");
       range.setFontSize(10);
       range.setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(["Зробив"], true).setAllowInvalid(false).build());
-      nameCell.setBackground("#00ff00");
       if (!endCell.getValue()) endCell.setValue(dateTime);
       if (startCell.getValue() && endCell.getValue() && !factCell.getValue()) {
         var minutes = calculateDecimalMinutes(startCell.getValue(), endCell.getValue());
@@ -2403,7 +2414,7 @@ function markWorkerTook_(sheet, row) {
   actionCell.setFontSize(10);
   actionCell.setFontColor("#000000");
   actionCell.setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(["Зробив"], true).setAllowInvalid(true).build());
-  nameCell.setBackground("#00ffff");
+  sheet.getRange(row, 1, 1, 4).setBackground("#00ffff");
   startCell.setValue(dateTime);
   closeTransferCell_(sheet, row);
   sortWorkerSheetByColor_(sheet);
@@ -2448,7 +2459,7 @@ function markWorkerDone_(sheet, row) {
   actionCell.setFontSize(10);
   actionCell.setFontColor("#000000");
   actionCell.setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(["Зробив"], true).setAllowInvalid(false).build());
-  nameCell.setBackground("#00ff00");
+  sheet.getRange(row, 1, 1, 4).setBackground("#00ff00");
   if (!endCell.getValue()) endCell.setValue(dateTime);
   if (!factCell.getValue()) {
     var minutes = calculateDecimalMinutes(startCell.getValue(), endCell.getValue());
@@ -2630,6 +2641,235 @@ function isLoadViewer_(access) {
   return String(access && access.worker || "").trim().toLowerCase() === "назаренко";
 }
 
+function buildLoadCharts() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var board = ss.getSheetByName("Діаграма");
+  if (!board) {
+    ss.toast("Немає аркуша «Діаграма».", "Діаграми", 6);
+    return;
+  }
+  var people = diagramPeople_(board);
+  board.getRange(1, 27, 80, 21).clearContent().setFontWeight("normal").setBackground("#ffffff");
+  writeStatusTable_(board, ss, people);
+  writeFactTable_(board, ss, people);
+  writePresenceTable_(board);
+  var scrap = writeScrapTables_(board, ss);
+  SpreadsheetApp.flush();
+  replaceLoadCharts_(board, people.length, scrap);
+  ss.toast("Діаграми оновлено. Колонки A–C не змінювались.", "Діаграми", 8);
+}
+
+function diagramPeople_(board) {
+  var last = board.getLastRow();
+  if (last < 2) return [];
+  var names = board.getRange(2, 1, last - 1, 1).getValues();
+  var people = [];
+  for (var i = 0; i < names.length; i++) {
+    var name = String(names[i][0] || "").trim();
+    if (!name || name.indexOf("Рядки") === 0) continue;
+    people.push({ name: name, row: i + 2 });
+  }
+  return people;
+}
+
+function quoteSheet_(name) {
+  return "'" + String(name).replace(/'/g, "''") + "'";
+}
+
+function writeStatusTable_(board, ss, people) {
+  var rows = [["Виконавець", "Чекає", "Взяв", "Зробив", "Брак"]];
+  for (var i = 0; i < people.length; i++) {
+    var name = people[i].name;
+    var sheet = ss.getSheetByName(name);
+    if (!sheet) {
+      rows.push([name, 0, 0, 0, 0]);
+      continue;
+    }
+    var q = quoteSheet_(name);
+    rows.push([
+      name,
+      "=COUNTIFS(" + q + "!A3:A;\"<>\";" + q + "!E3:E;\"\")",
+      "=COUNTIFS(" + q + "!E3:E;\"Взяв\")+COUNTIFS(" + q + "!E3:E;\"Обрати\")",
+      "=COUNTIFS(" + q + "!E3:E;\"Зробив\")",
+      "=COUNTIFS(" + q + "!E3:E;\"Брак\")"
+    ]);
+  }
+  if (rows.length < 2) return;
+  board.getRange(1, 27, rows.length, 5).setValues(rows);
+  board.getRange(1, 27, 1, 5).setFontWeight("bold");
+}
+
+function writeFactTable_(board, ss, people) {
+  var rows = [["Виконавець", "Норма", "Факт"]];
+  for (var i = 0; i < people.length; i++) {
+    var name = people[i].name;
+    if (!ss.getSheetByName(name)) {
+      rows.push([name, 0, 0]);
+      continue;
+    }
+    var q = quoteSheet_(name);
+    rows.push([
+      name,
+      "=SUMIF(" + q + "!H3:H;\">0\";" + q + "!C3:C)",
+      "=SUM(" + q + "!H3:H)"
+    ]);
+  }
+  board.getRange(1, 42, rows.length, 3).setValues(rows);
+  board.getRange(1, 42, 1, 3).setFontWeight("bold");
+}
+
+function writePresenceTable_(board) {
+  var rows = [
+    ["Стан", "Кількість"],
+    ["Працює", "=COUNTIF('Зараз'!B:B;\"В роботі*\")"],
+    ["Зайшов", "=COUNTIF('Зараз'!B:B;\"Зайшов\")"],
+    ["Простоює", "=COUNTIF('Зараз'!B:B;\"Давно не заходив\")"],
+    ["Вийшов", "=COUNTIF('Зараз'!B:B;\"Вийшов\")"]
+  ];
+  board.getRange(1, 46, rows.length, 2).setValues(rows);
+  board.getRange(1, 46, 1, 2).setFontWeight("bold");
+}
+
+function writeScrapTables_(board, ss) {
+  var sheet = ss.getSheetByName("Брак");
+  var byPerson = {};
+  var byOp = {};
+  var byDate = {};
+  var zone = ss.getSpreadsheetTimeZone();
+  if (sheet && sheet.getLastRow() >= 2) {
+    var count = sheet.getLastRow() - 1;
+    var values = sheet.getRange(2, 1, count, 5).getValues();
+    for (var i = 0; i < values.length; i++) {
+      var qty = Number(values[i][4]);
+      if (!(qty > 0)) continue;
+      var who = String(values[i][1] || "").trim() || "—";
+      var op = String(values[i][3] || "").trim() || "—";
+      var day = scrapDay_(values[i][0], zone);
+      byPerson[who] = (byPerson[who] || 0) + qty;
+      byOp[op] = (byOp[op] || 0) + qty;
+      if (day) byDate[day] = (byDate[day] || 0) + qty;
+    }
+  }
+  var people = scrapPairs_(byPerson, "Від кого", "Кількість");
+  var ops = scrapPairs_(byOp, "Операція", "Кількість");
+  var dates = scrapDatePairs_(byDate);
+  board.getRange(1, 33, people.length, 2).setValues(people);
+  board.getRange(1, 36, ops.length, 2).setValues(ops);
+  board.getRange(1, 39, dates.length, 2).setValues(dates);
+  if (dates.length > 1) board.getRange(2, 39, dates.length - 1, 1).setNumberFormat("dd.MM.yyyy");
+  board.getRange(1, 33, 1, 2).setFontWeight("bold");
+  board.getRange(1, 36, 1, 2).setFontWeight("bold");
+  board.getRange(1, 39, 1, 2).setFontWeight("bold");
+  return { people: people.length - 1, ops: ops.length - 1, dates: dates.length - 1 };
+}
+
+function scrapPairs_(bag, nameHeader, qtyHeader) {
+  var rows = [[nameHeader, qtyHeader]];
+  Object.keys(bag).sort().forEach(function(key) {
+    rows.push([key, roundMinutes_(bag[key])]);
+  });
+  if (rows.length === 1) rows.push(["Немає", 0]);
+  return rows;
+}
+
+function scrapDatePairs_(bag) {
+  var rows = [["Дата", "Кількість"]];
+  Object.keys(bag).sort(function(a, b) {
+    return scrapDaySort_(a) - scrapDaySort_(b);
+  }).forEach(function(key) {
+    rows.push([scrapDayDate_(key), roundMinutes_(bag[key])]);
+  });
+  if (rows.length === 1) rows.push(["", 0]);
+  return rows;
+}
+
+function scrapDay_(value, zone) {
+  if (value instanceof Date && !isNaN(value.getTime())) return Utilities.formatDate(value, zone, "dd.MM.yyyy");
+  var text = String(value || "").trim();
+  if (!text) return "";
+  return text.split(" ")[0];
+}
+
+function scrapDaySort_(text) {
+  var parts = String(text || "").split(".");
+  if (parts.length !== 3) return 0;
+  return Number(parts[2]) * 10000 + Number(parts[1]) * 100 + Number(parts[0]);
+}
+
+function scrapDayDate_(text) {
+  var parts = String(text || "").split(".");
+  if (parts.length !== 3) return text;
+  return new Date(Number(parts[2]), Number(parts[1]) - 1, Number(parts[0]));
+}
+
+function replaceLoadCharts_(board, peopleCount, scrap) {
+  var titles = {
+    "Хвилини": true,
+    "Статуси": true,
+    "Брак по людях": true,
+    "Брак по операціях": true,
+    "Брак по датах": true,
+    "Факт проти норми": true,
+    "Хто зараз": true
+  };
+  board.getCharts().forEach(function(chart) {
+    var title = "";
+    try { title = String(chart.getOptions().get("title") || ""); } catch (err) {}
+    if (titles[title]) board.removeChart(chart);
+  });
+  var lastPerson = 1;
+  diagramPeople_(board).forEach(function(person) {
+    if (person.row > lastPerson) lastPerson = person.row;
+  });
+  insertColumnChart_(board, board.getRange(1, 1, lastPerson, 2), "Хвилини", 2, 16, false);
+  if (peopleCount) insertColumnChart_(board, board.getRange(1, 27, peopleCount + 1, 5), "Статуси", 22, 5, true);
+  if (scrap.people) insertColumnChart_(board, board.getRange(1, 33, scrap.people + 1, 2), "Брак по людях", 42, 5, false);
+  if (scrap.ops) insertColumnChart_(board, board.getRange(1, 36, scrap.ops + 1, 2), "Брак по операціях", 42, 16, false);
+  if (scrap.dates) insertLineChart_(board, board.getRange(1, 39, scrap.dates + 1, 2), "Брак по датах", 62, 5);
+  if (peopleCount) insertColumnChart_(board, board.getRange(1, 42, peopleCount + 1, 3), "Факт проти норми", 62, 16, false);
+  insertPieChart_(board, board.getRange(1, 46, 5, 2), "Хто зараз", 22, 16);
+}
+
+function insertColumnChart_(board, range, title, row, column, stacked) {
+  var chart = board.newChart()
+    .setChartType(Charts.ChartType.COLUMN)
+    .addRange(range)
+    .setPosition(row, column, 0, 0)
+    .setOption("title", title)
+    .setOption("legend", {position: "bottom"})
+    .setOption("width", 560)
+    .setOption("height", 320)
+    .setNumHeaders(1);
+  if (stacked) chart.setOption("isStacked", true);
+  board.insertChart(chart.build());
+}
+
+function insertLineChart_(board, range, title, row, column) {
+  board.insertChart(board.newChart()
+    .setChartType(Charts.ChartType.LINE)
+    .addRange(range)
+    .setPosition(row, column, 0, 0)
+    .setOption("title", title)
+    .setOption("legend", {position: "bottom"})
+    .setOption("width", 560)
+    .setOption("height", 320)
+    .setNumHeaders(1)
+    .build());
+}
+
+function insertPieChart_(board, range, title, row, column) {
+  board.insertChart(board.newChart()
+    .setChartType(Charts.ChartType.PIE)
+    .addRange(range)
+    .setPosition(row, column, 0, 0)
+    .setOption("title", title)
+    .setOption("legend", {position: "right"})
+    .setOption("width", 480)
+    .setOption("height", 320)
+    .setNumHeaders(1)
+    .build());
+}
+
 function loadBoardForPhone_() {
   var sheet = getSheetCaseInsensitive(SpreadsheetApp.getActiveSpreadsheet(), "Діаграма");
   if (!sheet || sheet.getLastRow() < 2) return [];
@@ -2700,6 +2940,7 @@ function tasksForAccess_(access, sheet) {
       var qtyNum = Number(values[i][1]);
       if (!name || values[i][1] === "" || values[i][1] === null || isNaN(qtyNum)) continue;
       var action = String(values[i][4] || "").trim();
+      if (action.toLowerCase() === "брак") continue;
       if (!taskVisibleToWorker_(turns, access.worker, name, values[i][1], action, notes[i][0], colors[i][0])) continue;
       var made = Number(values[i][8]);
       if (isNaN(made) || made < 0) made = 0;
@@ -3133,6 +3374,368 @@ function reportMade(phone, row, count) {
   return finishPhoneAction_(access, sheet, outcome.message);
 }
 
+function reportScrap(phone, row, count) {
+  var access = findAccessByPhone_(phone);
+  if (!access) return { ok: false, message: "Немає доступу." };
+  var sheet = getSheetCaseInsensitive(SpreadsheetApp.getActiveSpreadsheet(), access.worker);
+  var line = Number(row);
+  var add = Number(String(count == null ? "" : count).replace(",", "."));
+  if (!sheet || !line || line < 3) return { ok: false, message: "Немає такого рядка." };
+  if (!(add > 0)) return { ok: false, message: "Впишіть, скільки брак." };
+  var outcome = null;
+  var lock = LockService.getScriptLock();
+  var locked = false;
+  try {
+    lock.waitLock(20000);
+    locked = true;
+    var label = String(sheet.getRange(line, 1).getValue() || "").trim();
+    if (!label) return { ok: false, message: "Порожній рядок." };
+    var action = String(sheet.getRange(line, 5).getValue() || "").trim().toLowerCase();
+    if (action === "зробив") return { ok: false, message: "Вже зроблено. Брак з цієї картки не ставиться." };
+    if (action === "брак") return { ok: false, message: "Цей рядок уже брак." };
+    var qty = Number(sheet.getRange(line, 2).getValue());
+    var made = Number(sheet.getRange(line, 9).getValue());
+    if (isNaN(made) || made < 0) made = 0;
+    var left = qty - made;
+    if (!(left > 0)) return { ok: false, message: "Бракувати вже нічого." };
+    if (add - left > 0.0001) return { ok: false, message: "Залишилось лише " + left + "." };
+    var load = Number(sheet.getRange(line, 3).getValue());
+    if (isNaN(load) || load < 0) load = 0;
+    var scrapLoad = qty > 0 ? roundMinutes_(load * (add / qty)) : 0;
+    var leftQty = roundMinutes_(qty - add);
+    var stillOpen = leftQty - made;
+    sheet.getRange(line, 2).setValue(leftQty);
+    if (stillOpen > 0.0001) {
+      sheet.getRange(line, 3).setValue(roundMinutes_(load * (leftQty / qty)));
+      if (String(sheet.getRange(1, 10).getValue() || "").trim()) sheet.getRange(line, 10).setValue(stillOpen);
+      outcome = { ok: true, message: "Брак " + add + ". Залишилось " + stillOpen + "." };
+    } else {
+      sheet.getRange(line, 3).setValue(0);
+      if (String(sheet.getRange(1, 10).getValue() || "").trim()) sheet.getRange(line, 10).setValue(0);
+      var actionCell = sheet.getRange(line, 5);
+      actionCell.clearDataValidations();
+      actionCell.setValue("Брак").setFontSize(10).setFontColor("#000000");
+      sheet.getRange(line, 1, 1, 5).setBackground("#f4cccc").setFontColor("#000000");
+      closeTransferCell_(sheet, line);
+      sortWorkerSheetByColor_(sheet);
+      outcome = { ok: true, message: "Брак " + add + ". Рядок закрито." };
+    }
+    var note = String(sheet.getRange(line, 1).getNote() || "");
+    var detailTime = parentDetailTime_(note) || normalizeDetailTime_(sheet.getRange(line, 4).getValue());
+    appendScrapRow_(access, label, add, detailTime, scrapLoad);
+    subtractScrapFromLaterWorkers_(label, detailTime, add, access.worker);
+    var taskNote = subtractScrapFromTask_(label, detailTime, add);
+    if (taskNote) outcome.message += " " + taskNote;
+    var notice = "";
+    try {
+      notice = notifyScrapTelegram_({
+        who: access.worker,
+        detail: cleanDetailName(label),
+        operation: rowOperation_(label),
+        qty: add
+      });
+    } catch (telegramErr) {
+      notice = "Telegram не відповів. Рядок на «Брак» записано.";
+      SpreadsheetApp.getActiveSpreadsheet().toast(notice, "Брак", 8);
+    }
+    if (notice) outcome.message += " " + notice;
+  } catch (err) {
+    if (!locked) return { ok: false, message: "Таблиця зайнята. Натисніть «Оновити» ще раз." };
+    return { ok: false, message: String(err && err.message ? err.message : err) };
+  } finally {
+    if (locked) lock.releaseLock();
+  }
+  if (!outcome || !outcome.ok) return outcome || { ok: false, message: "Не вдалося записати." };
+  return finishPhoneAction_(access, sheet, outcome.message);
+}
+
+function ensureScrapSheet_(ss) {
+  var board = ss.getSheetByName("Брак");
+  if (board) {
+    if (String(board.getRange(1, 9).getValue() || "").trim() === "Дія") {
+      board.getRange(1, 9).clearContent();
+      board.getRange(2, 9, Math.max(board.getMaxRows() - 1, 1), 1).clearDataValidations();
+    }
+    return board;
+  }
+  board = ss.insertSheet("Брак");
+  board.getRange(1, 1, 1, 8).setValues([["Коли", "Від кого", "Деталь", "Операція", "Кількість", "Час деталі", "Ланцюжок", "Примітка"]]);
+  board.getRange(1, 1, 1, 8).setFontWeight("bold").setBackground("#ffffff").setFontColor("#000000");
+  board.setFrozenRows(1);
+  board.setColumnWidth(1, 150);
+  board.setColumnWidth(3, 220);
+  board.setColumnWidth(7, 280);
+  board.setColumnWidth(8, 220);
+  return board;
+}
+
+function appendScrapRow_(access, label, qty, detailTime, scrapLoad) {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var board = ensureScrapSheet_(ss);
+  var line = Math.max(board.getLastRow() + 1, 2);
+  var when = Utilities.formatDate(new Date(), ss.getSpreadsheetTimeZone(), "dd.MM.yyyy HH:mm:ss");
+  var found = findTaskByDetailTime_(label, detailTime);
+  var chain = scrapChainRich_(found ? found.rich : null, access.worker);
+  board.getRange(line, 1, 1, 6).setValues([[when, access.worker, cleanDetailName(label), rowOperation_(label), qty, detailTime || ""]]);
+  board.getRange(line, 5).setNote(scrapLoad ? String(scrapLoad) : "");
+  board.getRange(line, 1, 1, 8).setBackground(COLOR_ROW_READY);
+  board.getRange(line, 1, 1, 6).setFontColor("#000000");
+  board.getRange(line, 8).setFontColor("#000000");
+  if (chain.getText()) board.getRange(line, 7).setRichTextValue(chain);
+}
+
+function rowOperation_(label) {
+  var text = String(label || "").trim();
+  if (text.charAt(text.length - 1) !== ")") return "";
+  var depth = 0;
+  for (var i = text.length - 1; i >= 0; i--) {
+    var ch = text.charAt(i);
+    if (ch === ")") depth++;
+    else if (ch === "(") {
+      depth--;
+      if (depth === 0) return text.slice(i + 1, text.length - 1).replace(/\s+/g, " ").trim();
+    }
+  }
+  return "";
+}
+
+function scrapChainRich_(rich, presserName) {
+  var text = rich && rich.getText ? rich.getText() : "";
+  var builder = SpreadsheetApp.newRichTextValue().setText(text);
+  if (!text) return builder.build();
+  var strike = SpreadsheetApp.newTextStyle().setStrikethrough(true).build();
+  var runs = rich.getRuns();
+  for (var i = 0; i < runs.length; i++) {
+    if (!runs[i].getTextStyle().isStrikethrough()) continue;
+    var start = runs[i].getStartIndex();
+    var end = runs[i].getEndIndex();
+    if (start < end) builder.setTextStyle(start, end, strike);
+  }
+  var token = findUnstruckToken_(rich, presserName) || findChainToken_(rich, presserName);
+  if (token) {
+    var red = SpreadsheetApp.newTextStyle().setForegroundColor("#ff0000");
+    if (isRangeStruck_(rich, token.start, token.end)) red = red.setStrikethrough(true);
+    builder.setTextStyle(token.start, token.end, red.build());
+  }
+  return builder.build();
+}
+
+function findChainToken_(rich, workerName) {
+  var want = String(workerName || "").trim().toLowerCase();
+  if (!want || !rich || !rich.getText()) return null;
+  var tokens = chainTokens_(rich.getText());
+  for (var i = 0; i < tokens.length; i++) {
+    if (tokens[i].text.toLowerCase() === want) return tokens[i];
+  }
+  return null;
+}
+
+function findTaskByDetailTime_(detailLabel, detailTime) {
+  var taskSheet = getSheetCaseInsensitive(SpreadsheetApp.getActiveSpreadsheet(), "Завдання");
+  if (!taskSheet || taskSheet.getLastRow() < 4) return null;
+  var clean = cleanDetailName(detailLabel);
+  var want = normalizeDetailTime_(detailTime);
+  var height = taskSheet.getLastRow() - 3;
+  var names = taskSheet.getRange(4, 1, height, 1).getValues();
+  var times = taskSheet.getRange(4, 7, height, 1).getValues();
+  var chains = taskSheet.getRange(4, 4, height, 1).getRichTextValues();
+  var projects = taskSheet.getRange(4, 3, height, 1).getValues();
+  var materials = taskSheet.getRange(4, 5, height, 1).getValues();
+  var flags = taskSheet.getRange(4, 6, height, 1).getValues();
+  var loose = null;
+  for (var i = 0; i < height; i++) {
+    if (cleanDetailName(names[i][0]) !== clean) continue;
+    var item = {
+      sheet: taskSheet,
+      row: i + 4,
+      rich: chains[i][0],
+      project: projects[i][0],
+      material: materials[i][0],
+      urgent: flags[i][0]
+    };
+    if (want && normalizeDetailTime_(times[i][0]) === want) return item;
+    if (!loose) loose = item;
+  }
+  return want ? null : loose;
+}
+
+function subtractScrapFromTask_(label, detailTime, add) {
+  var found = findTaskByDetailTime_(label, detailTime);
+  if (!found) return "";
+  var current = Number(found.sheet.getRange(found.row, 2).getValue());
+  if (isNaN(current) || current < 0) current = 0;
+  var left = roundMinutes_(current - add);
+  if (left > 0.0001) {
+    found.sheet.getRange(found.row, 2).setValue(left);
+    return "На «Завданні» лишилось " + left + ".";
+  }
+  found.sheet.deleteRow(found.row);
+  return "Позицію знято з «Завдання».";
+}
+
+function subtractScrapFromLaterWorkers_(label, detailTime, add, scrapperName) {
+  var found = findTaskByDetailTime_(label, detailTime);
+  if (!found || !found.rich || !found.rich.getText()) return;
+  var clean = cleanDetailName(label);
+  var wantTime = normalizeDetailTime_(detailTime);
+  if (!wantTime || !(add > 0)) return;
+  var names = laterChainNames_(found.rich, scrapperName);
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  for (var i = 0; i < names.length; i++) {
+    var sheet = getSheetCaseInsensitive(ss, names[i]);
+    if (!sheet || sheet.getLastRow() < 3) continue;
+    cutWaitingScrap_(sheet, clean, wantTime, add);
+  }
+}
+
+function laterChainNames_(rich, scrapperName) {
+  var names = [];
+  var tokens = chainTokens_(rich.getText());
+  var want = String(scrapperName || "").trim().toLowerCase();
+  var passed = false;
+  for (var i = 0; i < tokens.length; i++) {
+    if (tokens[i].text.charAt(0) === "[") continue;
+    if (!passed) {
+      if (tokens[i].text.toLowerCase() === want) passed = true;
+      continue;
+    }
+    names.push(tokens[i].text);
+  }
+  return names;
+}
+
+function cutWaitingScrap_(sheet, clean, wantTime, amount) {
+  var count = sheet.getLastRow() - 2;
+  var names = sheet.getRange(3, 1, count, 1).getValues();
+  var notes = sheet.getRange(3, 1, count, 1).getNotes();
+  var qtys = sheet.getRange(3, 2, count, 1).getValues();
+  var loads = sheet.getRange(3, 3, count, 1).getValues();
+  var actions = sheet.getRange(3, 5, count, 1).getValues();
+  var starts = sheet.getRange(3, 6, count, 1).getValues();
+  var hasLeft = !!String(sheet.getRange(1, 10).getValue() || "").trim();
+  var remain = amount;
+  var changed = false;
+  for (var i = 0; i < count && remain > 0.0001; i++) {
+    if (cleanDetailName(names[i][0]) !== clean) continue;
+    var action = String(actions[i][0] || "").trim().toLowerCase();
+    if (action === "взяв" || action === "обрати" || action === "зробив" || action === "брак" || starts[i][0]) continue;
+    var note = String(notes[i][0] || "").trim();
+    if (note.indexOf(" · ") !== -1) continue;
+    var rowTime = parentDetailTime_(note) || normalizeDetailTime_(sheet.getRange(i + 3, 4).getValue());
+    if (rowTime !== wantTime) continue;
+    var qty = Number(qtys[i][0]);
+    if (!(qty > 0)) continue;
+    var line = i + 3;
+    var cut = Math.min(remain, qty);
+    var leftQty = roundMinutes_(qty - cut);
+    var load = Number(loads[i][0]);
+    if (isNaN(load) || load < 0) load = 0;
+    if (leftQty > 0.0001) {
+      sheet.getRange(line, 2).setValue(leftQty);
+      if (load) sheet.getRange(line, 3).setValue(roundMinutes_(load * (leftQty / qty)));
+      if (hasLeft) sheet.getRange(line, 10).setValue(leftQty);
+    } else {
+      var width = Math.max(sheet.getLastColumn(), 10);
+      var range = sheet.getRange(line, 1, 1, width);
+      range.clearContent();
+      sheet.getRange(line, 1).clearNote();
+      range.setBackground("#ffffff").setFontColor("#000000").setFontLine("none");
+      sheet.getRange(line, 5).setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(["Взяв", "Зробив"], true).setAllowInvalid(true).build());
+      if (width >= 11) sheet.getRange(line, 11).clearDataValidations();
+    }
+    remain = roundMinutes_(remain - cut);
+    changed = true;
+  }
+  if (changed) sortWorkerSheetByColor_(sheet);
+}
+
+function linkTelegram() {
+  var ui = SpreadsheetApp.getUi();
+  var response = telegramApi_("getUpdates", null);
+  if (!response.ok) {
+    ui.alert("Telegram", response.message, ui.ButtonSet.OK);
+    return;
+  }
+  var known = {};
+  telegramChats_().forEach(function(id) { known[String(id)] = true; });
+  var added = 0;
+  (response.result || []).forEach(function(update) {
+    var msg = update.message || update.edited_message;
+    if (!msg || !msg.chat || msg.chat.id === undefined || msg.chat.id === null) return;
+    var text = String(msg.text || "").trim().toLowerCase();
+    if (text !== "/start" && text.indexOf("/start ") !== 0) return;
+    var key = String(msg.chat.id);
+    if (!known[key]) added++;
+    known[key] = true;
+  });
+  var ids = Object.keys(known);
+  if (!ids.length) {
+    ui.alert("Telegram", "Ніхто ще не натиснув /start. Відкрийте бота, натисніть /start і оберіть цей пункт ще раз.", ui.ButtonSet.OK);
+    return;
+  }
+  PropertiesService.getScriptProperties().setProperty("telegramChatIds", JSON.stringify(ids));
+  ui.alert("Telegram", "Підключено чатів: " + ids.length + (added ? ". Нових: " + added + "." : "."), ui.ButtonSet.OK);
+}
+
+function telegramChats_() {
+  var raw = PropertiesService.getScriptProperties().getProperty("telegramChatIds");
+  if (!raw) return [];
+  try {
+    var parsed = JSON.parse(raw);
+    return Object.prototype.toString.call(parsed) === "[object Array]" ? parsed : [];
+  } catch (err) {
+    return [];
+  }
+}
+
+function notifyScrapTelegram_(info) {
+  var chats = telegramChats_();
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (!chats.length) {
+    var miss = "Бот не підключено. Відкрийте його, натисніть /start і в меню «Підключити Telegram».";
+    ss.toast(miss, "Брак", 8);
+    return miss;
+  }
+  var text = "Брак\nВід кого: " + (info.who || "—")
+    + "\nДеталь: " + (info.detail || "—")
+    + "\nОперація: " + (info.operation || "—")
+    + "\nКількість: " + info.qty;
+  var failed = [];
+  for (var i = 0; i < chats.length; i++) {
+    var sent = telegramApi_("sendMessage", { chat_id: chats[i], text: text });
+    if (!sent.ok) failed.push(sent.message);
+  }
+  if (!failed.length) return "";
+  var err = failed[0] + " Рядок на «Брак» записано.";
+  ss.toast(err, "Брак", 8);
+  return err;
+}
+
+function telegramBotToken_() {
+  return String(PropertiesService.getScriptProperties().getProperty("telegramBotToken") || "").trim();
+}
+
+function telegramApi_(method, payload) {
+  var token = telegramBotToken_();
+  if (!token) return { ok: false, message: "Немає токена бота. Додайте telegramBotToken у властивості скрипта." };
+  var url = "https://api.telegram.org/bot" + token + "/" + method;
+  var options = { muteHttpExceptions: true };
+  if (payload) {
+    options.method = "post";
+    options.contentType = "application/json";
+    options.payload = JSON.stringify(payload);
+  }
+  var response = UrlFetchApp.fetch(url, options);
+  var body = {};
+  try {
+    body = JSON.parse(response.getContentText() || "{}");
+  } catch (err) {
+    body = {};
+  }
+  if (response.getResponseCode() === 200 && body.ok) return { ok: true, result: body.result };
+  return { ok: false, message: body.description || ("Telegram " + response.getResponseCode()) };
+}
+
 function closePartialOnSheet_(sheet, line, add, qty) {
   var made = Number(sheet.getRange(line, 9).getValue());
   if (isNaN(made) || made < 0) made = Number(add) || 0;
@@ -3435,6 +4038,7 @@ function taskIsUrgent_(turns, detailLabel, qty, note, color) {
 
 function taskVisibleToWorker_(turns, workerName, detailLabel, qty, action, note, color) {
   var state = String(action || "").trim().toLowerCase();
+  if (state === "брак") return false;
   if (state === "взяв" || state === "обрати" || state === "зробив") return true;
   var bg = String(color || "").toLowerCase();
   if (bg === COLOR_ROW_READY || bg === COLOR_ROW_URGENT) return true;
@@ -3604,6 +4208,9 @@ function workerAppPage_() {
     + 'html+="<button class=\\"wide donebtn\\" type=button data-act=made data-row="+task.row+">Зробив</button>";'
     + 'html+="<button class=\\"wide donebtn\\" type=button data-act=all data-row="+task.row+" data-left="+task.left+">Всі зроблено</button>";'
     + 'html+="<button class=\\"wide ghost\\" type=button data-act=undo data-row="+task.row+">Відмінити</button>";}'
+    + 'if(label!=="Зробив"&&Number(task.left)>0){'
+    + 'html+="<label>Скільки брак</label><input id=scrap"+task.row+" inputmode=numeric type=number min=1 max="+task.left+">";'
+    + 'html+="<button class=\\"wide ghost\\" type=button data-act=scrap data-row="+task.row+">Брак</button>";}'
     + 'html+="</article>";return html;}'
     + 'function showLoad(data){'
     + 'stopUrgentBlink();'
@@ -3657,7 +4264,7 @@ function workerAppPage_() {
     + 'var fold=document.getElementById("showdone");'
     + 'if(fold)fold.onclick=function(){var box=document.getElementById("donelist");if(box.hidden){box.hidden=false;fold.textContent="Сховати зроблене";}else{box.hidden=true;fold.textContent="Зроблено: "+done.length;}};'
     + 'var buttons=screen.querySelectorAll("button[data-row]");'
-    + 'for(var i=0;i<buttons.length;i++)buttons[i].onclick=function(){if(busy)return;var row=this.getAttribute("data-row");var act=this.getAttribute("data-act");if(act==="all")report(row,this.getAttribute("data-left"),this);else if(act==="made")report(row,null,this);else if(act==="undo")undoTake(row,this);else if(act==="done")finish(row,this);else take(row,this);};'
+    + 'for(var i=0;i<buttons.length;i++)buttons[i].onclick=function(){if(busy)return;var row=this.getAttribute("data-row");var act=this.getAttribute("data-act");if(act==="all")report(row,this.getAttribute("data-left"),this);else if(act==="made")report(row,null,this);else if(act==="scrap")reportScrapClick(row,this);else if(act==="undo")undoTake(row,this);else if(act==="done")finish(row,this);else take(row,this);};'
     + 'startUrgentBlink();}'
     + 'function escapeHtml(value){return String(value==null?"":value).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");}'
     + 'function showAction(data, button, label){'
@@ -3690,6 +4297,13 @@ function workerAppPage_() {
     + 'if(!beginWork("Записую в таблицю...",button,"Записую..."))return;'
     + 'google.script.run.withSuccessHandler(function(data){showAction(data,button,"Зробив");'
     + '}).withFailureHandler(function(err){unlock(button,"Зробив");say(err&&err.message?err.message:"Не вдалося записати.");}).finishMyTask(phone,Number(row));}'
+    + 'function reportScrapClick(row,button){'
+    + 'var phone=localStorage.getItem(KEY)||"";'
+    + 'var field=document.getElementById("scrap"+row);var count=field?field.value:"";'
+    + 'if(!count){say("Впишіть, скільки брак.");return;}'
+    + 'if(!beginWork("Записую брак...",button,"Брак..."))return;'
+    + 'google.script.run.withSuccessHandler(function(data){showAction(data,button,"Брак");'
+    + '}).withFailureHandler(function(err){unlock(button,"Брак");say(err&&err.message?err.message:"Не вдалося записати.");}).reportScrap(phone,Number(row),count);}'
     + 'function report(row,count,button){'
     + 'var phone=localStorage.getItem(KEY)||"";'
     + 'if(count==null){var field=document.getElementById("made"+row);count=field?field.value:"";}'
